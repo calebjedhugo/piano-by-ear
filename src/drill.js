@@ -345,6 +345,24 @@ const TEMPO_KINDS = new Set(['interval', 'discrimination', 'remediation', 'rewor
 //                    much less (a leap turns back: the line's own grammar)
 const CHAIN = { rate: 0.34, leap: 5, sameWayAfterLeap: 0.3 };
 const CHAIN_RUNG_NAMES = { 2: 'the second note of a line', 3: 'the third note of a line' };
+// THE KEY IS WALKED ON THE RUNGS ONCE THERE ARE RUNGS (2026-12-04, Caleb:
+// "once tiers get unlocked, the warm ups should start right in on the tiered
+// structure and also give the harmonic ones too"). The one-note walk (the
+// prime) was 94 of the first ~400 questions after the rungs shipped, at 94%:
+// steps, thirds and fifths secure for months, asked one at a time. So at the
+// top stage, with at least one interval secure on its own, the block's
+// warm-up is the rung questions themselves -- interval chains and dyads at
+// each interval's and span's working rung, exactly as the slots choose them
+// -- with every note held to the block's tonal set (the prime's set) and a
+// line or dyad that reaches a set tone not yet heard preferred `cover` times
+// per such note. It alternates line, dyad (dyad only once dyads are open),
+// and ends when every set tone has been heard or after `extra` more
+// questions than the walk would have taken. Nothing buildable inside the set
+// -> the one-note walk finishes what is left. Below the top stage, or with
+// nothing secure, the one-note walk is unchanged ("fine for when nothing is
+// mastered"). Warm-up questions are not the block's: they do not count
+// toward BLOCK_QUESTIONS, as the prime never did.
+const WARMUP = { cover: 3, extra: 2, dyadTries: 6 };
 // NO SINGLE-LINE PASSAGES BEFORE TWO VOICES (2026-11-09, Caleb; "I may change
 // my mind", so it is one switch). At level 0 the passage family took 49% of
 // his sitting (passages 20%, variants 12%, retries 7%, re-anchors 7%) while
@@ -1115,6 +1133,7 @@ export class Drill {
     // passage's first group (each voice from its own hand).
     this.hands = null;
     this.chainDyad = false; // serve a two-hand dyad next, off the hands just set
+    this.warmupSet = null; // WARMUP: { pcs, uncovered } while a tiered key walk builds a question
     this.prevSonority = null; // { question, spanExpected, spanPlayed } -- so a resolution reads as one
     this.lastInputAt = performance.now();
     this.lastPlayedAt = this.audio.now;
@@ -1363,11 +1382,12 @@ export class Drill {
     const hi = Math.min(this.hi, w.hi);
     const k = this.block?.key ?? null;
     const entry = this.entryLevel() && k;
-    const fits = (m) => m >= lo && m <= hi && (!entry || diatonicIn(m, k));
+    const ws = this.warmupSet; // WARMUP: the block's set only
+    const fits = (m) => m >= lo && m <= hi && (!entry || diatonicIn(m, k)) && (!ws || ws.pcs.has(((m % 12) + 12) % 12));
     const gate = this.crossGate(null); // after a two-note chord: the first note against the other hand too
     const into = this.prevAnchor != null && this.prevAnchor !== a ? a - this.prevAnchor : 0;
     const turn = (before, iv) => (Math.abs(before) >= CHAIN.leap && Math.sign(iv) === Math.sign(before) ? CHAIN.sameWayAfterLeap : 1);
-    const lean = (m) => (k && diatonicIn(m, k) ? DIATONIC_LEAN : 1);
+    const lean = (m) => (k && diatonicIn(m, k) ? DIATONIC_LEAN : 1) * this.warmupCover(m);
     const cands = [];
     const walk = (notes, ivs) => {
       if (notes.length === r - 1) {
@@ -2014,12 +2034,60 @@ export class Drill {
     const w = this.win;
     if (midi < this.lo || midi > this.hi || midi < w.lo || midi > w.hi) return false;
     if (this.entryLevel() && this.block && !diatonicIn(midi, this.block.key)) return false;
+    if (this.warmupSet && !this.warmupSet.pcs.has(((midi % 12) + 12) % 12)) return false; // WARMUP: the block's set only
     return true;
   }
 
   /** Diatonic notes are preferred where the level does not require them. */
   dyadLean(midi) {
-    return this.block && diatonicIn(midi, this.block.key) ? DIATONIC_LEAN : 1;
+    return (this.block && diatonicIn(midi, this.block.key) ? DIATONIC_LEAN : 1) * this.warmupCover(midi);
+  }
+
+  /** WARMUP: a set tone not yet heard in this block's warm-up is preferred WARMUP.cover times; 1 outside a warm-up. */
+  warmupCover(midi) {
+    const ws = this.warmupSet;
+    if (!ws) return 1;
+    const pc = ((midi % 12) + 12) % 12;
+    return ws.uncovered.has(pc) ? WARMUP.cover : 1;
+  }
+
+  /**
+   * WARMUP: the next question of a tiered key walk -- a chain, then a dyad,
+   * alternating -- built by the ordinary slot code with every note held to
+   * the block's set (`warmupSet`, read by dyadNoteOk, buildChain, dyadLean).
+   * null = nothing of either kind fits inside the set from here.
+   */
+  tieredWarmup() {
+    const p = this.priming;
+    const uncovered = new Set();
+    for (const d of p.left) uncovered.add((((p.tonic + d) % 12) + 12) % 12);
+    if (uncovered.size === 0 || p.step >= p.total + WARMUP.extra) { this.priming = null; return this.makeQuestion(); }
+    this.warmupSet = { pcs: p.pcs, uncovered };
+    let q = null;
+    try {
+      const dyadFirst = p.turn % 2 === 1 && this.dyadsOpen();
+      const tryChain = () => this.chainQuestion();
+      const tryDyad = () => {
+        if (!this.dyadsOpen()) return null;
+        for (let i = 0; i < WARMUP.dyadTries; i += 1) {
+          const d = this.dyadSlot(this.idx(this.anchor));
+          if (d) return d;
+        }
+        return null;
+      };
+      q = dyadFirst ? (tryDyad() ?? tryChain()) : (tryChain() ?? tryDyad());
+    } finally {
+      this.warmupSet = null;
+    }
+    if (!q) return null;
+    p.turn += 1;
+    p.step += 1;
+    const heard = new Set(q.notes.filter((n) => !n.free && !n.silent).map((n) => ((n.midi % 12) + 12) % 12));
+    p.left = p.left.filter((d) => !heard.has((((p.tonic + d) % 12) + 12) % 12));
+    if (p.left.length === 0) this.priming = null;
+    q.warmup = true;
+    q.label = `key: ${keyName(p.key)}, ${p.set} on the rungs ${p.step}: ${q.label}`;
+    return q;
   }
 
   pickWeighted(cands) {
@@ -2236,6 +2304,12 @@ export class Drill {
    */
   primeQuestion() {
     const p = this.priming;
+    if (p.tiered) {
+      const q = this.tieredWarmup();
+      if (q) return q;
+      p.tiered = false; // nothing fits inside the set from here: the one-note walk finishes it
+      if (p.left.length === 0) { this.priming = null; return this.makeQuestion(); }
+    }
     const target = this.nextPrimeTarget();
     if (target === null) { // nothing reachable: the key is as established as it will get
       this.priming = null;
@@ -2719,7 +2793,10 @@ export class Drill {
     const tonic = nearestPc(this.anchor, key.tonic, this.lo, this.hi) ?? this.anchor;
     const onIt = tonic === this.anchor;
     const left = onIt ? set.degrees.slice(1) : set.degrees.slice(); // degree 0 is the note under the hand
-    this.priming = { key, tonic, set: set.name, left, step: 0, total: left.length, lastIv: 0 };
+    // WARMUP: the rungs walk the key once something is secure on its own.
+    const tiered = this.stage.current === 'exact' && this.secureDepartures().size > 0;
+    const pcs = new Set(set.degrees.map((d) => (((tonic + d) % 12) + 12) % 12));
+    this.priming = { key, tonic, set: set.name, left, step: 0, total: left.length, lastIv: 0, tiered, pcs, turn: 0 };
     this.log(`key block: ${keyName(key)} -- ${set.name}, ${left.length} note${left.length === 1 ? '' : 's'} to find`);
     return this.primeQuestion();
   }
@@ -3162,7 +3239,7 @@ export class Drill {
     this.nextQ = null;
     this.q = q;
     this.questions += 1;
-    if (this.block && KEYED_KINDS.has(q.kind)) this.block.asked += 1; // the prime, retries, rounds, echoes and exposures are not the key's
+    if (this.block && KEYED_KINDS.has(q.kind) && !q.warmup) this.block.asked += 1; // the prime, retries, rounds, echoes and exposures are not the key's
     this.engine.beginQuestion();
     this.harmonic.beginQuestion();
     this.meter = q.meter;
