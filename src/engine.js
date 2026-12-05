@@ -143,6 +143,37 @@ function freshState(minTiers = MIN_TIERS) {
   };
 }
 
+/**
+ * ONE SKILL RECORD, ONE TEST (2026-12-04). The context rungs (drill.js
+ * CHAIN, DYAD_SPAN_RUNGS; src/contextrungs.js) keep records of their own --
+ * an interval at the end of a line, a two-note chord of one size away from
+ * the note under the hand -- and Caleb's rule for them is the engine's: secure
+ * means right AND quick on that record, the same three numbers. So the record
+ * and the test live here, beside the interval records they copy, and
+ * isSecure reads the same function: one definition, never two that drift.
+ * A record is { acc, reflex, n, last }: acc an EWMA (ACC_ALPHA) of right;
+ * reflex an EWMA of right AND quick (quick = started within
+ * WIDE.reflexBeats, drill.js), from REFLEX_PRIOR as an unmeasured interval
+ * record starts; n answers; last the newest answer's time.
+ */
+export function newRecord() {
+  return { acc: 0.5, n: 0, reflex: null, last: 0 };
+}
+
+/** One answer into a record (mutates it): right, and right within the reflex line. Only a right answer can be quick. */
+export function scoreRecord(s, right, quick, ts = Date.now()) {
+  s.n += 1;
+  s.last = Math.max(s.last ?? 0, ts);
+  s.acc = s.acc * (1 - ACC_ALPHA) + (right ? ACC_ALPHA : 0);
+  s.reflex = (s.reflex ?? REFLEX_PRIOR) * (1 - ACC_ALPHA) + (right && quick ? ACC_ALPHA : 0);
+  return s;
+}
+
+/** SECURE = RIGHT AND QUICK: seen three times, acc at MASTERED_ACC, reflex at SECURE_REFLEX. A missing record is not secure. */
+export function recordSecure(s) {
+  return Boolean(s) && s.n >= 3 && s.acc >= MASTERED_ACC && (s.reflex ?? 0) >= SECURE_REFLEX;
+}
+
 export class AdaptiveEngine {
   /**
    * @param {object} opts
@@ -305,8 +336,7 @@ export class AdaptiveEngine {
    * it thousands of times) and lets the ladder open the next one.
    */
   isSecure(interval) {
-    const s = this.peekStats(interval);
-    return s.n >= 3 && s.acc >= MASTERED_ACC && (s.reflex ?? 0) >= SECURE_REFLEX;
+    return recordSecure(this.peekStats(interval));
   }
 
   /**

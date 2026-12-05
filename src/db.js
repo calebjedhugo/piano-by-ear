@@ -454,6 +454,60 @@ export class Db {
     return { spans, triad: of(2), seventh: of(3) };
   }
 
+  /**
+   * THE MELODIC RUNG 2 FROM THE GESTURES (drill.js CHAIN, seeded once
+   * 2026-12-04), oldest first. A gesture was the drilled target and then a
+   * step: a two-note line from the silent anchor, the chain's rung 2. Its
+   * graded non-unison rows in position order (a handful of the earliest
+   * sounded their anchor as a graded unison at position 0: skipped); where
+   * the FIRST was right, the SECOND's signed interval from it, right or not,
+   * and quick = right, started within `reflexBeats` (`behind`) and in time --
+   * the live chain's rule. A gesture with no step, or a wrong first note, is
+   * not a rung-2 answer.
+   */
+  gestureRungHistory(reflexBeats) {
+    const rows = this.db.prepare(`
+      SELECT session_id, question, position, ts, anchor, target, correct, behind, in_time FROM attempts
+      WHERE kind = 'gesture' AND graded = 1 AND target <> anchor
+      ORDER BY ts, id`).all();
+    const byQ = new Map();
+    for (const r of rows) {
+      const k = `${r.session_id}:${r.question}`;
+      if (!byQ.has(k)) byQ.set(k, []);
+      byQ.get(k).push(r);
+    }
+    const out = [];
+    for (const xs of byQ.values()) { // insertion order = the first row's time
+      xs.sort((a, b) => a.position - b.position);
+      if (xs.length < 2 || !xs[0].correct) continue;
+      const s = xs[1];
+      const right = Boolean(s.correct);
+      out.push({ interval: s.target - s.anchor, right, quick: right && s.behind !== null && s.behind <= reflexBeats && Boolean(s.in_time), ts: s.ts });
+    }
+    return out.sort((a, b) => a.ts - b.ts);
+  }
+
+  /**
+   * EACH DYAD SPAN'S RUNGS FROM HISTORY (drill.js DYAD_SPAN_RUNGS, seeded once
+   * 2026-12-04), oldest first: every plain dyad (kind 'dyad' / 'dyad
+   * discrimination', the questions the live record scores -- not the recovery
+   * walk's 'dyad retry' / 'dyad transfer') within an octave. Rung from the
+   * regime: twohand -> 3, contains the anchor -> 1, else 2. right = lo_ok AND
+   * hi_ok; quick = right and `behind` (the question's attempts rows; a
+   * sonority row does not carry it) within `reflexBeats`.
+   */
+  dyadSpanRungHistory(reflexBeats) {
+    return this.db.prepare(`
+      SELECT s.ts, s.span_expected span, s.regime, s.contains_anchor, s.lo_ok, s.hi_ok,
+             (SELECT MAX(a.behind) FROM attempts a WHERE a.session_id = s.session_id AND a.question = s.question) behind
+      FROM sonorities s
+      WHERE s.kind IN ('dyad', 'dyad discrimination') AND s.span_expected BETWEEN 1 AND 12
+      ORDER BY s.ts, s.id`).all().map((r) => {
+      const right = Boolean(r.lo_ok && r.hi_ok);
+      return { span: r.span, rung: r.regime === 'twohand' ? 3 : r.contains_anchor ? 1 : 2, right, quick: right && r.behind !== null && r.behind <= reflexBeats, ts: r.ts };
+    });
+  }
+
   /** The last graded first attempts of every kind, newest first: the passage-length window (drill.js LEN). */
   recentGraded(limit = 60) {
     return this.db.prepare('SELECT correct FROM attempts WHERE graded = 1 AND first_attempt = 1 ORDER BY ts DESC, id DESC LIMIT ?').all(limit);

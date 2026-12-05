@@ -20,6 +20,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseKey, diatonicIn } from '../src/keyblock.js';
+import { recordSecure } from '../src/engine.js';
 
 // ---------- args & db path ----------
 function parseArgs(argv) {
@@ -651,7 +652,7 @@ function sectionResponseLag() {
     return;
   }
   const KIND_GROUPS = {
-    interval: ['interval', 'round', 'discrimination', 'remediation', 'gesture'],
+    interval: ['interval', 'round', 'discrimination', 'remediation', 'gesture', 'interval chain'],
     passage: ['passage'],
     retry: ['retry'],
     variant: ['variant'],
@@ -923,6 +924,47 @@ function section9() {
   printTable('Passage voices (duo/chorale/poly) never-played rate by voice, by day', neverHeader, neverRowsOut);
 }
 
+// ================= 10. Context rungs =================
+// EACH INTERVAL CLIMBS ITS OWN LADDER OF CONTEXT RUNGS (2026-12-04,
+// src/contextrungs.js). Read straight from the records the drill keeps (kv
+// `melodicRungs`, `dyadSpanRungs`; melodic rung 1 is the engine's own interval
+// record, kv `engine`), so this is the WHOLE history, not the --days window,
+// and acc/reflex are the drill's EWMAs (alpha 0.3: the last few answers
+// weigh most). n / right / quick are counts (right AND quick for quick);
+// secure = n >= 3, acc >= 0.9, reflex >= 0.8. Melodic rung 1 has no counts.
+function kvLoad(key) {
+  const row = db.prepare('SELECT value FROM kv WHERE key = ?').get(key);
+  if (!row) return null;
+  try { return JSON.parse(row.value); } catch { return null; }
+}
+function section10() {
+  console.log('\n=== 10. Context rungs (each interval at its own rung; whole history) ===');
+  const cells = (r) => (r ? [r.n, r.right ?? '--', r.quick ?? '--', num(r.acc), num(r.reflex ?? null), recordSecure(r) ? 'yes' : ''] : null);
+  const head = ['n', 'right', 'quick', 'acc', 'reflex', 'secure'];
+  const mel = kvLoad('melodicRungs') || {};
+  const eng = kvLoad('engine')?.intervals || {};
+  const keys = new Set();
+  for (const r of ['2', '3']) for (const k of Object.keys(mel[r] || {})) keys.add(k);
+  const melRows = [];
+  for (const k of [...keys].sort((a, b) => Number(a) - Number(b))) {
+    const rows = [['1', eng[k] ? { ...eng[k], right: undefined, quick: undefined } : null], ['2', mel[2]?.[k]], ['3', mel[3]?.[k]]];
+    for (const [rung, rec] of rows) if (rec) melRows.push([k, rung, ...cells(rec)]);
+  }
+  printTable('Melodic chains: per signed interval, per rung (1 = the plain question; 2 / 3 = the last note of a two / three-note line)', ['interval', 'rung', ...head], melRows);
+  const dy = kvLoad('dyadSpanRungs') || {};
+  const NAMES = ['', 'm2', 'M2', 'm3', 'M3', 'P4', 'tritone', 'P5', 'm6', 'M6', 'm7', 'M7', 'octave'];
+  const dyRows = [];
+  for (let w = 1; w <= 12; w += 1) {
+    let working = 1;
+    while (working <= 3 && recordSecure(dy[working]?.[w])) working += 1;
+    for (const rung of ['1', '2', '3']) {
+      const rec = dy[rung]?.[w];
+      if (rec) dyRows.push([NAMES[w], rung, ...cells(rec), rung === '1' ? (working > 3 ? 'all secure' : `rung ${working}`) : '']);
+    }
+  }
+  printTable('Two-note chords: per span, per rung (1 = on the note you are on, 2 = away from it, 3 = each hand from its own note)', ['span', 'rung', ...head, 'working'], dyRows);
+}
+
 console.log('piano-by-ear progress report');
 console.log(`db: ${dbPath}`);
 console.log(`window: last ${args.days} day(s), local calendar days`);
@@ -937,4 +979,5 @@ section6();
 section7();
 section8();
 section9();
+section10();
 db.close();

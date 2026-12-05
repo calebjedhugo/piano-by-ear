@@ -31,7 +31,7 @@
 // degrees, ninth, whichever the open tiers allow. The pitches name the key;
 // the scrambling is what makes it a question rather than a preamble. Holding
 // the key is the rest of it: passages
-// are transposed INTO it, gestures step diatonically in it, plain targets
+// are transposed INTO it, interval chains lean diatonic in it, plain targets
 // lean diatonic. The old emergent centre named a new key nearly every
 // question; a half-established frame is worse than none for a scale-step
 // encoder, and the phrase errors were exactly that (a whole step played as a
@@ -60,9 +60,12 @@
 //              (engine.js isSecure). A compound is a skill of its own now,
 //              with its own ladder (COMPOUND_WIDTHS), never credited to the
 //              simple interval; an answer an octave off is simply wrong.
-//   gesture:   the same target, then a diatonic step in the block key, so the
-//              interval is heard in a line (no anchor echo first: the target
-//              comes when you are ready, as it does on a bare question).
+//   interval chain: (2026-12-04, in the gesture's old slot) a line of two or
+//              three notes from the silent anchor, every interval in it
+//              already secure alone; the LAST interval is scored at its
+//              context rung (2 or 3) on a record of its own, never the tier
+//              ladder (CHAIN). Old 'gesture' rows -- the target, then a
+//              diatonic step -- are its history: rung 2's seed.
 //   discrimination: one of a confused pair (fourth/fifth, minor/major sixth)
 //              interleaved among plain questions in a constant register --
 //              two-label categorisation, not an A-B-A-B run.
@@ -152,6 +155,7 @@
 // rule at the top: nothing else sounds, ever.
 
 import { COMPOUND_WIDTHS, DIATONIC_TIERS, TIER_WIDTHS, WARMUP_QUESTIONS, simpleOf } from './engine.js';
+import { RUNG_UPKEEP, RungBook } from './contextrungs.js';
 import { MAX_CALL_S, callSeconds, capHolds, floorFromHistory, passageTempo, remeterNotes, remeterPlan, toleranceMsFor } from './tempo.js';
 import { summarizeRungs, describeRungs, rungScore } from './rungs.js';
 import { BLOCK_QUESTIONS, NAMES, chooseKey, chordFor, keyName, nearestPc, primeSet, diatonicIn, diatonicStep, modeSwap } from './keyblock.js';
@@ -191,8 +195,8 @@ const CALL_GAP_FRAC = 0.12;
 // interval slot once rounds are earned, graded like one), 'discrimination'
 // (a plain interval from the pair focus, scope 'interval' -- an element by
 // every measure), 'remediation', 'rework', 'dyad' (the two-hand rung too),
-// 'dyad discrimination', 'chord'. NOT 'gesture': the interval inside a line
-// in the key, scored at PASSAGE scope -- context in miniature, which is the
+// 'dyad discrimination', 'chord'. NOT 'interval chain' (nor the 'gesture' it
+// replaced): intervals inside a line, scored at PASSAGE scope -- context in miniature, which is the
 // thing being rationed. Not exposure, primes, navigation (re-anchor, place
 // hand), placings, windows, corrections, recovery walks (and their 'dyad
 // retry'/'dyad transfer'), retries, variants or echoes.
@@ -317,11 +321,26 @@ const INTERVAL_BPM = 72;
 // the reaction itself. Caleb: "If the user is doing well, then we want to
 // increase their reaction time."
 const INTERVAL_TEMPO = { min: INTERVAL_BPM, max: 140, step: 4, run: 5 };
-const TEMPO_KINDS = new Set(['interval', 'discrimination', 'remediation', 'rework', 'gesture', 'dyad', 'dyad discrimination', 'chord']);
-// A gesture -- the target and then a diatonic step in the block key -- this
-// often among plain interval questions. Caleb: "play two or three notes in a
-// row once in a while... make the whole thing a musical experience."
-const GESTURE_RATE = 0.34;
+const TEMPO_KINDS = new Set(['interval', 'discrimination', 'remediation', 'rework', 'gesture', 'interval chain', 'dyad', 'dyad discrimination', 'chord']);
+// THE INTERVAL CHAIN (Caleb, 2026-12-04; `chainQuestion`, kv `melodicRungs`)
+// takes the gesture's slot -- this often among plain interval questions, at
+// the top stage only. The gesture (the drilled target, then a diatonic step,
+// 11-xx..12-04; 'gesture' rows are history) came from Caleb: "play two or
+// three notes in a row once in a while... make the whole thing a musical
+// experience." The chain keeps that and makes it a measure: EACH INTERVAL
+// CLIMBS ITS OWN LADDER OF CONTEXT RUNGS. Rung 1 is the plain question (its
+// record is the engine's own, isSecure). Rung 2 is a two-note line from the
+// silent anchor, rung 3 a three-note line; the interval scored is the LAST
+// one, from the note before it. Every interval in a chain is already secure
+// on its own, so the only new thing asked is the context. An interval is a
+// candidate at rung r once it is secure at every rung below r; secure at r,
+// it is still asked there at RUNG_UPKEEP. Never the tier ladder.
+//   rate             the gesture's GESTURE_RATE, unchanged
+//   leap             |interval| at or above this is a leap...
+//   sameWayAfterLeap ...and the next note going the same way is wanted this
+//                    much less (a leap turns back: the line's own grammar)
+const CHAIN = { rate: 0.34, leap: 5, sameWayAfterLeap: 0.3 };
+const CHAIN_RUNG_NAMES = { 2: 'the second note of a line', 3: 'the third note of a line' };
 // NO SINGLE-LINE PASSAGES BEFORE TWO VOICES (2026-11-09, Caleb; "I may change
 // my mind", so it is one switch). At level 0 the passage family took 49% of
 // his sitting (passages 20%, variants 12%, retries 7%, re-anchors 7%) while
@@ -454,7 +473,7 @@ const REWORK = {
 };
 // Kinds that use the block key: what a block counts. Not 'rework': its second
 // and third asks are other keys by design (REWORK).
-const KEYED_KINDS = new Set(['interval', 'round', 'gesture', 'discrimination', 'remediation', 'passage', 'variant']);
+const KEYED_KINDS = new Set(['interval', 'round', 'gesture', 'interval chain', 'discrimination', 'remediation', 'passage', 'variant']);
 // Once a level is dropped, the interval-confidence gate cannot lift it again for this long.
 const POLY_DEMOTE_HOLD_MS = 24 * 60 * 60 * 1000;
 // Bursts closer than this are one sitting: the key, the warm-up and the loops carry over.
@@ -582,15 +601,31 @@ const LEVEL_NAMES = ['melody only', 'two voices', 'three voices', 'four-part cho
 //   2  does not contain it -- two retrievals from the anchor being left
 //   3  two hands to two hands -- each hand from its own anchor, the dyad
 //      before it; only ever served right after a dyad, chained
-// A per-RETRIEVAL band (the unison is logged but never in the denominator):
-// promote above `high`, demote below `low`, after `cooldown` retrievals on
-// the current rung. Per retrieval, not per question: two retrievals at 0.84
-// come out clean 71% by question, which is the passage-length arithmetic
-// again -- the skill is the note, the length is multiplication.
-// It is a DIET, not a gate: which dyad the slot serves next, never whether
-// duo passages are served (the placing puts a departure in front of every
-// one of those anyway).
-const DYAD_RUNG = { high: 0.85, low: 0.65, cooldown: 8, alpha: 0.15, lowerShare: 0.4 };
+// EACH SPAN CLIMBS ITS OWN RUNGS (Caleb, 2026-12-04; `DYAD_SPAN_RUNGS`, kv
+// `dyadSpanRungs`, src/contextrungs.js). Until today ONE rung served every
+// dyad (`DYAD_RUNG`, kv `dyadRung`: a per-retrieval band, 85/65, cooldown 8),
+// and the pooled score was carried by the easy sizes. Since 11-20 rung 2 has
+// been about 45% both-notes-right for EVERY span -- including spans at 96-98%
+// on rung 1 -- while sizes weak even on rung 1 were promoted anyway (P4 74%
+// right / 42% quick, M6 69% / 23%). Now every simple span 1..12 has a record
+// per rung (the engine's record and test: right and quick, n >= 3, acc >=
+// 0.9, reflex >= 0.8), its WORKING RUNG is the lowest it is not secure at,
+// and the dyad slot serves each span at its own (dyadRungFor). Secure at a
+// rung = still asked there at RUNG_UPKEEP. A wide dyad (> 12) is its own
+// skill (WIDE) and stays out, as it stayed out of the old controller.
+// SCORED per plain, non-wide dyad QUESTION (judgeSonority): right = both
+// notes right on absolute pitch (on rung 1 the common tone is one of them);
+// quick = right and started within WIDE.reflexBeats -- `behind`, the line the
+// harmonic engine's span reflex and the chord ladder draw. Rung: two-hand ->
+// 3, contains the anchor -> 1, else 2. Seeded once from the sonorities table
+// (runOnce 'dyad-span-rungs-seed-2026-12-04'). The old kv `dyadRung` row is
+// left where it is, unread. It never moves the harmonic engine or the chord
+// ladder. Still a DIET, not a gate: what the slot serves, never whether duo
+// passages are served.
+// Both ears predicting a dyad note at or above this is a PROGRESSION miss
+// (judgeSonority). It was DYAD_RUNG.high, the old controller's promote line.
+const PREDICTS_FINE = 0.85;
+const DYAD_RUNG_NAMES = { 1: 'on the note you are on', 2: 'away from the note you are on', 3: 'each hand from its own note' };
 // A WIDE DYAD IS ASKED BEFORE IT IS NEEDED (2026-09-24). Every duo and
 // chorale opens with a placing -- keep the note you are on, put the other
 // hand 12 to 24 semitones below -- and until now that was the ONLY compound
@@ -680,9 +715,13 @@ export class Drill {
     this.stageStore = db.kv('stage');
     this.roundsStore = db.kv('rounds'); // one record per run (the log of rounds)
     this.canonStore = db.kv('canon'); // { unlockedAt, levels }: the round, once earned (ROUND)
-    this.rungStore = db.kv('dyadRung'); // the dyad rung controller (DYAD_RUNG)
     this.wideStore = db.kv('wideDyads'); // wide spans as their own skills (WIDE)
     this.chordStore = db.kv('chordLadder'); // which chord shapes are open (CHORD_LADDER)
+    // The context rungs (src/contextrungs.js), re-read at every session start
+    // like the engines: rungs 2-3 of a melodic interval (CHAIN) and rungs 1-3
+    // of a dyad span (DYAD_SPAN_RUNGS).
+    this.melodicRungs = new RungBook(db.kv('melodicRungs'));
+    this.spanRungs = new RungBook(db.kv('dyadSpanRungs'));
     this.placingSpans = new Map(); // phrase id -> its placing span
     this.len = this.lenStore.load() || {};
     // The overall window (LEN) starts from the history already on record, so
@@ -974,6 +1013,25 @@ export class Drill {
       const spans = Object.entries(st.spans).map(([w, xs]) => `${w}: ${read(xs)}${this.spanMastered(st, Number(w)) ? '*' : ''}`).join(', ');
       this.log(`  chord ladder seeded from history (right and quick; * = mastered): dyads ${spans}; triads ${read(st.windows.triad)}, seventh chords ${read(st.windows.seventh)}${st.sevenths ? ' (earned)' : ''}; shapes open: ${st.open.length ? st.open.map((k) => CHORD_NAMES[k]).join(', ') : 'none'}; wide two-note chords open: ${this.wideOpenSizes().join(', ')}`);
     });
+    // THE CONTEXT RUNGS START FROM HISTORY (2026-12-04, once per profile).
+    this.melodicRungs = new RungBook(this.db.kv('melodicRungs'));
+    this.spanRungs = new RungBook(this.db.kv('dyadSpanRungs'));
+    // A melodic rung 2 from the gestures: where a gesture's first note was
+    // right, its second note's signed interval at rung 2 (the chain's rule;
+    // quick = started within WIDE.reflexBeats and the step in time).
+    this.db.runOnce('melodic-rungs-seed-2026-12-04', () => {
+      const rows = this.db.gestureRungHistory(WIDE.reflexBeats);
+      this.melodicRungs.replay(rows.map((r) => ({ rung: 2, key: r.interval > 0 ? `+${r.interval}` : `${r.interval}`, right: r.right, quick: r.quick, ts: r.ts })));
+      const sec = Object.keys(this.melodicRungs.state[2] || {}).filter((kk) => this.melodicRungs.secure(2, kk));
+      this.log(`  lines seeded from ${rows.length} gestures: secure as the second note of a line: ${sec.length ? sec.join(', ') : 'none'}`);
+    });
+    // Each dyad span's rungs from the sonorities table, as live (DYAD_SPAN_RUNGS).
+    this.db.runOnce('dyad-span-rungs-seed-2026-12-04', () => {
+      const rows = this.db.dyadSpanRungHistory(WIDE.reflexBeats);
+      this.spanRungs.replay(rows.map((r) => ({ rung: r.rung, key: String(r.span), right: r.right, quick: r.quick, ts: r.ts })));
+      const at = (r) => { const xs = []; for (let w = 1; w <= 12; w += 1) if (this.spanWorkingRung(w) === r) xs.push(intervalName(w)); return xs.length ? xs.join(' ') : '-'; };
+      this.log(`  two-note chords seeded from ${rows.length} dyads, each size at its own rung: rung 1 ${at(1)}; rung 2 ${at(2)}; rung 3 ${at(3)}; secure at all three ${at(4)}`);
+    });
     this.polyState = this.polyLevel();
     this.polyStore.save(this.polyState);
     this.polyMove = null; // a pending level-change line, flushed after the verdict
@@ -1179,8 +1237,8 @@ export class Drill {
    * later, graded. Nothing is played that he is not asked to play back.
    *
    * This is the ONLY call in the program whose first note sounds before a
-   * graded one (a dyad's two notes are simultaneous; an interval's and a
-   * gesture's anchor is silent at every stage; a passage is four notes at
+   * graded one (a dyad's two notes are simultaneous; an interval's and an
+   * interval chain's anchor is silent at every stage; a passage is four notes at
    * minimum). That makes it legible as "corrections are done, we are about
    * to try again" without a cue, which is Caleb's design and the reason for
    * the unison -- and since 2026-09-21 the signal is distinctive for every
@@ -1231,27 +1289,133 @@ export class Drill {
   }
 
   /**
-   * A GESTURE: the drilled target, then a diatonic step in the block key, so
-   * the interval is heard inside a line. The anchor is silent as on a bare
-   * question (the target comes when you are ready, not one beat after an
-   * echo). Evidence goes to the engines at passage scope, so gestures never
-   * move the interval tier ladder; the clean isolated probes still own that.
+   * THE INTERVAL CHAIN (Caleb, 2026-12-04; CHAIN, kv `melodicRungs`): a line
+   * of two or three notes from the silent anchor, every interval in it
+   * already secure on its own, so the one thing asked is the CONTEXT. The
+   * scored interval is the LAST one, from the note before it, at the chain's
+   * rung (2 = two notes, 3 = three). Shaped like the gesture it replaces:
+   * silent free anchor a beat before, `optionalAnchor`, one note per beat.
+   *
+   * THE TARGET FIRST: candidates are (d, r) for r in {2, 3} where d is
+   * secure at every rung below r (rung 1 = engine.isSecure; rung 2 = its own
+   * record), weight 1 while d is not secure at r and RUNG_UPKEEP once it is.
+   * Then the earlier notes are built from rung-1-secure intervals around it.
+   * A drawn (d, r) that cannot be built from here is dropped and the next
+   * drawn, so one awkward anchor does not cost the slot; nothing at all ->
+   * null, and the plain slot serves the question it would have.
+   *
+   * WHAT A NOTE MAY BE: every interval secure at rung 1 and OPEN (the simple
+   * ladder, or an open compound -- a compound is its own record here too, as
+   * on the compound ladder, so "+19" is not "+7"); every note on the keyboard
+   * and inside the stage window; at the entry level every note in the block
+   * key (as dyadNoteOk); the first note also passes crossGate after a
+   * two-note chord. MUSICALITY, as weights: each diatonic note DIATONIC_LEAN;
+   * after a leap (|iv| >= CHAIN.leap, the move INTO the anchor included) the
+   * next note going the same way CHAIN.sameWayAfterLeap; and the engine's
+   * centre pull on where the line ends, so chains do not walk the hand off.
    */
-  gestureQuestion(target) {
-    const k = this.block.key;
-    const mid = this.homeMidi();
-    const step = diatonicStep(target, k, mid, this.lo, this.hi);
-    const notes = [{ midi: this.anchor, b: -1, dur: 1, voice: 0, free: true, silent: true }, { midi: target, b: 0, dur: 1, voice: 0 }];
-    if (step !== null) notes.push({ midi: step, b: 1, dur: 1, voice: 0 });
-    const tail = step === null ? '' : ` ${signed(step - target)}`;
-    return {
-      kind: 'gesture',
-      gesture: true,
-      optionalAnchor: true,
-      notes,
-      meter: 4,
-      label: `gesture: ${name(this.anchor)} -> ? (${signed(target - this.anchor)})${tail} in ${keyName(k)}${diatonicIn(target, k) ? '' : ', borrowed'}`,
+  chainQuestion() {
+    const e = this.engine;
+    const k = this.block?.key ?? null;
+    const secure = [...this.secureDepartures()];
+    for (const c of e.openCompounds()) if (e.isSecure(c)) secure.push(c);
+    if (secure.length === 0) return null;
+    const keyOf = (d) => (d > 0 ? `+${d}` : `${d}`);
+    const cands = [];
+    for (const d of secure) {
+      for (const r of [2, 3]) {
+        let below = true;
+        for (let g = 2; g < r; g += 1) if (!this.melodicRungs.secure(g, keyOf(d))) below = false;
+        if (below) cands.push({ d, r, w: this.melodicRungs.secure(r, keyOf(d)) ? RUNG_UPKEEP : 1 });
+      }
+    }
+    while (cands.length > 0) {
+      const pick = this.pickWeighted(cands);
+      const line = this.buildChain(pick.d, pick.r, secure);
+      if (line) {
+        const a = this.anchor;
+        const notes = [{ midi: a, b: -1, dur: 1, voice: 0, free: true, silent: true }, ...line.map((m, i) => ({ midi: m, b: i, dur: 1, voice: 0 }))];
+        const ivs = line.map((m, i) => m - (i === 0 ? a : line[i - 1]));
+        return {
+          kind: 'interval chain',
+          chain: { rung: pick.r, interval: pick.d, key: keyOf(pick.d) },
+          optionalAnchor: true,
+          notes,
+          meter: 4,
+          label: `chain, rung ${pick.r}: ${name(a)} -> ${line.map(() => '?').join(' ')} (${ivs.map(signed).join(', ')}; scored ${signed(pick.d)})${k ? ` in ${keyName(k)}` : ''}`,
+        };
+      }
+      cands.splice(cands.indexOf(pick), 1);
+    }
+    return null;
+  }
+
+  /** The notes of a chain of `r` notes from the anchor whose last interval is `d`, the earlier ones drawn from `secure`; null if none fits. */
+  buildChain(d, r, secure) {
+    const a = this.anchor;
+    const w = this.win;
+    const lo = Math.max(this.lo, w.lo);
+    const hi = Math.min(this.hi, w.hi);
+    const k = this.block?.key ?? null;
+    const entry = this.entryLevel() && k;
+    const fits = (m) => m >= lo && m <= hi && (!entry || diatonicIn(m, k));
+    const gate = this.crossGate(null); // after a two-note chord: the first note against the other hand too
+    const into = this.prevAnchor != null && this.prevAnchor !== a ? a - this.prevAnchor : 0;
+    const turn = (before, iv) => (Math.abs(before) >= CHAIN.leap && Math.sign(iv) === Math.sign(before) ? CHAIN.sameWayAfterLeap : 1);
+    const lean = (m) => (k && diatonicIn(m, k) ? DIATONIC_LEAN : 1);
+    const cands = [];
+    const walk = (notes, ivs) => {
+      if (notes.length === r - 1) {
+        const from = notes.length ? notes[notes.length - 1] : a;
+        const last = from + d;
+        if (!fits(last)) return;
+        if (notes.length === 0 && gate && !gate(this.idx(last))) return;
+        const all = [...notes, last];
+        const steps = [...ivs, d];
+        let wt = 1;
+        steps.forEach((iv, i) => { wt *= turn(i === 0 ? into : steps[i - 1], iv) * lean(all[i]); });
+        wt *= this.engine.centerPull(this.idx(a), this.idx(last));
+        cands.push({ notes: all, w: wt });
+        return;
+      }
+      const from = notes.length ? notes[notes.length - 1] : a;
+      for (const iv of secure) {
+        const m = from + iv;
+        if (!fits(m)) continue;
+        if (notes.length === 0 && gate && !gate(this.idx(m))) continue;
+        walk([...notes, m], [...ivs, iv]);
+      }
     };
+    walk([], []);
+    return this.pickWeighted(cands)?.notes ?? null;
+  }
+
+  /**
+   * A chain's verdict at its rung (CHAIN). The LAST node counts toward the
+   * rung record only when every earlier node was right on its first attempt
+   * -- otherwise the line he was asked to hear it in never existed, and the
+   * last note is still graded right or wrong on absolute pitch (gradeNote)
+   * but the record is not touched. QUICK = the answer started within
+   * WIDE.reflexBeats (`behind`, counted from the first node's call: the
+   * engine's reflex line) AND the last node landed in time -- a line held
+   * together to its end, not a first note found fast and the rest searched.
+   * Passage-scope evidence for every note goes to the engine as the
+   * gesture's did (gradeNote); none of this touches the tier ladder.
+   */
+  scoreChain(q) {
+    const { rung, interval, key } = q.chain;
+    const nodes = this.groups.flatMap((g) => g.notes).filter((x) => !x.free && !x.silent);
+    const last = nodes[nodes.length - 1];
+    if (!last) return;
+    if (!nodes.slice(0, -1).every((x) => x.played === x.midi)) {
+      this.log(`  (chain: an earlier note was wrong -- ${signed(interval)} not scored at rung ${rung})`);
+      return;
+    }
+    const right = last.played === last.midi;
+    const quick = right && (this.behind ?? 99) <= WIDE.reflexBeats && Boolean(last.inTime);
+    const { became, lost } = this.melodicRungs.score(rung, key, right, quick);
+    if (became) this.log(`  lines: ${signed(interval)} secure as ${CHAIN_RUNG_NAMES[rung]} (rung ${rung})${rung < 3 ? ' -- now asked as the third note too' : ''}`);
+    if (lost) this.log(`  lines: ${signed(interval)} no longer secure as ${CHAIN_RUNG_NAMES[rung]} (rung ${rung})`);
   }
 
   /**
@@ -1590,10 +1754,42 @@ export class Drill {
     return { kind, dyad: true, pair: true, regime, contains, optionalAnchor: true, notes, meter: 4, label };
   }
 
-  /** The dyad rung controller's state (DYAD_RUNG). */
-  rungState() {
-    const st = this.rungStore.load();
-    return st || { rung: 1, ewma: { 1: 0.75, 2: 0.75, 3: 0.75 }, n: { 1: 0, 2: 0, 3: 0 }, since: 0 };
+  /** A dyad span's WORKING RUNG (DYAD_SPAN_RUNGS): the lowest of 1..3 it is not secure at; 4 = secure at all three. */
+  spanWorkingRung(span) {
+    let r = 1;
+    while (r <= 3 && this.spanRungs.secure(r, String(span))) r += 1;
+    return r;
+  }
+
+  /**
+   * WHICH RUNG THE DYAD SLOT SERVES A SPAN AT (2026-12-04, DYAD_SPAN_RUNGS).
+   * The harmonic ladder has already picked the span. Working rung 1 -> rung 1.
+   * Anything above -> rung 2, with a RUNG_UPKEEP chance of rung 1: at working
+   * rung 2 that is the upkeep the spec names; at working rung 3 (or secure at
+   * all three) rung 2 is the setup the two-hand chain needs (rung 3 is only
+   * ever served chained, after a clean departure with both hands down), and
+   * the same small chance keeps rung 1 from going unasked for good -- the
+   * upkeep rule is "never zero" (a judgment: the spec said rung 2 there).
+   * A wide span is its own skill (WIDE), with no rung record: rung 1, the
+   * anchor in the dyad.
+   */
+  dyadRungFor(span) {
+    if (span > 12) return 1;
+    if (this.spanWorkingRung(span) === 1) return 1;
+    return Math.random() < RUNG_UPKEEP ? 1 : 2;
+  }
+
+  /** May rung 3 be asked at all: some span secure at rung 2 (each two-hand pick then checks what fits). */
+  twohandOpen() {
+    for (let w = 1; w <= 12; w += 1) if (this.spanRungs.secure(2, String(w))) return true;
+    return false;
+  }
+
+  /** One plain dyad question into its span's record at its rung, and the line when that made it secure or took it away. */
+  noteSpanRung(rung, span, right, quick) {
+    const { became, lost } = this.spanRungs.score(rung, String(span), right, quick);
+    if (became) this.log(`  dyads: ${intervalName(span)} secure ${DYAD_RUNG_NAMES[rung]} (rung ${rung})${rung < 3 ? ` -- next: ${DYAD_RUNG_NAMES[rung + 1]}` : ''}`);
+    if (lost) this.log(`  dyads: ${intervalName(span)} no longer secure ${DYAD_RUNG_NAMES[rung]} (rung ${rung})`);
   }
 
   /** The wide-span record (WIDE): per size, accuracy and reflex; the recent reflex run; how many sizes are open (WIDE_LADDER). */
@@ -1783,25 +1979,6 @@ export class Drill {
     return fused * (WIDE.floor + (1 - WIDE.floor) * r);
   }
 
-  /** One retrieval on a rung (never the unison), and the move it may cause. */
-  noteRungRetrieval(rung, ok) {
-    const st = this.rungState();
-    st.ewma[rung] = st.ewma[rung] * (1 - DYAD_RUNG.alpha) + (ok ? DYAD_RUNG.alpha : 0);
-    st.n[rung] = (st.n[rung] || 0) + 1;
-    st.since += 1;
-    if (rung === st.rung && st.since >= DYAD_RUNG.cooldown) {
-      const names = { 1: 'a dyad on the note you are on', 2: 'a dyad away from the note you are on', 3: 'each hand moving from its own note' };
-      if (st.ewma[rung] > DYAD_RUNG.high && st.rung < 3) {
-        st.rung += 1; st.since = 0; st.ewma[st.rung] = 0.78;
-        this.log(`  dyads: up to rung ${st.rung} -- ${names[st.rung]}`);
-      } else if (st.ewma[rung] < DYAD_RUNG.low && st.rung > 1) {
-        st.rung -= 1; st.since = 0; st.ewma[st.rung] = 0.75;
-        this.log(`  dyads: back to rung ${st.rung} -- ${names[st.rung]}`);
-      }
-    }
-    this.rungStore.save(st);
-  }
-
   /**
    * SIGNED departure distances for rungs 2 and 3: only what the melodic engine
    * calls SECURE (2026-11-13, Caleb). They used to be every OPEN width, drawn
@@ -1842,16 +2019,13 @@ export class Drill {
   }
 
   /**
-   * The dyad slot: which rung, then the span from the harmonic ladder, then
-   * the shape. Rung 3 is never served here -- it needs two hands down, so it
-   * is chained after a rung-1/2 dyad (finalizeQuestion, `chainDyad`). The
-   * current rung mostly; a lower one sometimes, so it is a diet and not a
-   * cliff.
+   * The dyad slot: the span from the harmonic ladder, then the rung THAT SPAN
+   * is working on (dyadRungFor, 2026-12-04 -- it used to be one rung for
+   * every span, chosen first), then the shape. Rung 3 is never served here
+   * -- it needs two hands down, so it is chained after a rung-1/2 dyad
+   * (finalizeQuestion, `chainDyad`).
    */
   dyadSlot(a) {
-    const st = this.rungState();
-    let rung = Math.min(st.rung, 2);
-    if (rung === 2 && Math.random() < DYAD_RUNG.lowerShare) rung = 1;
     // The pool is simple spans, so the wider bound only admits the wide ask (DYAD_WIDE_RATE).
     const spanHi = Math.min(this.idx(this.hi), a + 24);
     if (a + 1 > spanHi) return null;
@@ -1866,11 +2040,18 @@ export class Drill {
     // was 40/20 and only spans 1 and 2 were mastered.
     const ladder = this.chordState();
     const triadOpen = this.openChordShapes(ladder).some((shape) => shape.length === 2);
-    const lean = (t) => (t - a >= 1 && t - a <= 12 && this.spanMastered(ladder, t - a) ? MASTERED_SPAN_LEAN : 1);
+    // A SPAN SECURE AT ALL THREE RUNGS (DYAD_SPAN_RUNGS) is drawn at
+    // RUNG_UPKEEP on top of that: it has nothing left to climb (2026-12-04).
+    const lean = (t) => {
+      const s = t - a;
+      if (s < 1 || s > 12) return 1;
+      return (this.spanMastered(ladder, s) ? MASTERED_SPAN_LEAN : 1) * (this.spanWorkingRung(s) > 3 ? RUNG_UPKEEP : 1);
+    };
     const span = this.harmonic.nextTargetIndex(a, null, { bounds: { lo: a + 1, hi: spanHi }, allowWide: triadOpen, wideMax: 12, wideRate: triadOpen ? DYAD_WIDE_RATE : 0, wideSizes: this.wideOpenSizes(), lean }) - a;
     if (span <= 0) return null;
     const kind = this.harmonic.servedQueue ? 'dyad discrimination' : 'dyad';
-    return (rung === 2 ? this.departingDyad(kind, span) : null) ?? this.containingDyad(kind, span);
+    // Nothing secure fits for the departure: rung 1, as always.
+    return (this.dyadRungFor(span) === 2 ? this.departingDyad(kind, span) : null) ?? this.containingDyad(kind, span);
   }
 
   /**
@@ -1925,14 +2106,35 @@ export class Drill {
     return this.pairNotes(kind, a, a, pick.lo, pick.hi, 'departure');
   }
 
-  /** Rung 3: from two hands, each moves (or holds) to a new dyad a span apart. */
+  /**
+   * Rung 3: from two hands, each moves (or holds) to a new dyad a span apart.
+   * THE SPAN IS ONE SECURE AT RUNG 2 (2026-12-04, DYAD_SPAN_RUNGS): weight 1
+   * while it is not yet secure at rung 3, RUNG_UPKEEP once it is; none that
+   * fits -> no rung-3 question. It used to come from the harmonic ladder like
+   * every dyad's, whatever that span could do away from the anchor.
+   */
   twohandDyad() {
     const [L, U] = this.hands;
     const li = this.idx(L);
     const spanHi = Math.min(this.idx(this.hi), li + 12);
     if (li + 1 > spanHi) return null;
-    const span = this.harmonic.nextTargetIndex(li, null, { bounds: { lo: li + 1, hi: spanHi } }) - li;
-    if (span <= 0) return null;
+    const spans = [];
+    for (let w = 1; w <= spanHi - li; w += 1) {
+      if (this.spanRungs.secure(2, String(w))) spans.push({ span: w, w: this.spanRungs.secure(3, String(w)) ? RUNG_UPKEEP : 1 });
+    }
+    // The drawn span may have no shape from these hands: try the others before giving up.
+    while (spans.length > 0) {
+      const pick = this.pickWeighted(spans);
+      const q = this.twohandShape(L, U, pick.span);
+      if (q) return q;
+      spans.splice(spans.indexOf(pick), 1);
+    }
+    return null;
+  }
+
+  /** A rung-3 dyad `span` wide from hands L and U, each hand's move secure (secureDepartures), or null. */
+  twohandShape(L, U, span) {
+    const li = this.idx(L);
     const secure = this.secureDepartures();
     const now = Date.now();
     const cands = [];
@@ -2666,8 +2868,9 @@ export class Drill {
       if (q) return q;
     }
     // The harmonic exposure is a departure and then a two-hand step in one
-    // call -- the two-hand rung's shape -- so it waits for that rung.
-    const dyadPair = top && dyads && this.rungState().rung >= 3 ? this.harmonic.takeExposure() : null;
+    // call -- the two-hand rung's shape -- so it waits for that rung: since
+    // 2026-12-04, for some span to be secure at rung 2 (DYAD_SPAN_RUNGS).
+    const dyadPair = top && dyads && this.twohandOpen() ? this.harmonic.takeExposure() : null;
     if (dyadPair) {
       const q = this.pairQuestion(dyadPair, { harmonic: true });
       if (q) return q;
@@ -2742,12 +2945,12 @@ export class Drill {
     const w = this.win;
     const key = this.block.key;
     const inKey = (t) => diatonicIn(t + this.lo, key);
-    // A plain interval question is sometimes a gesture instead: the same
-    // drilled interval, continued in the key. Never at the lower stages.
-    // Decided BEFORE the target now, because the round's first call is not
-    // the hard pool's to choose: THE ROUND STAYS AS IT WAS (2026-10-23).
-    const gesture = top && Math.random() < GESTURE_RATE;
-    const round = !gesture && this.roundsOpen();
+    // A plain interval question is sometimes an INTERVAL CHAIN instead (the
+    // gesture's slot and rate since 2026-12-04, CHAIN). Never at the lower
+    // stages. Decided BEFORE the target, because the round's first call is
+    // not the hard pool's to choose: THE ROUND STAYS AS IT WAS (2026-10-23).
+    const chain = top && Math.random() < CHAIN.rate;
+    const round = !chain && this.roundsOpen();
     const target = engine.nextTargetIndex(a, prev, {
       // ALL SINGLE INTERVALS HARD (2026-10-23): only open intervals --
       // simple and compound -- that are not secure (engine.js `hard`). The
@@ -2766,11 +2969,21 @@ export class Drill {
     const crossed = this.crossGate(null);
     if (crossed && !crossed(target - this.lo)) this.log(`  (nothing open fits beside ${this.hands.filter((m) => m !== this.anchor).map(name).join(', ')} as well: asked anyway)`);
     if (engine.servedQueue) return this.intervalQuestion('discrimination', target);
-    // A COMPOUND IS ALWAYS A PLAIN QUESTION: in a gesture it would be scored
-    // at passage scope, folded onto the simple interval, which is exactly the
-    // crediting the compound ladder exists to stop.
+    // The chain picks its own scored interval (chainQuestion), so it is tried
+    // BEFORE the compound check below: the gesture was built on the hard
+    // pool's target and skipped whenever that was a compound, and on an
+    // advanced profile the unsecured pool is mostly compounds (a 300-question
+    // sim of one: 65 of 109 plain targets) -- the slot would have served a
+    // chain about one time in eight instead of one in three. The target above
+    // is what the slot serves when no chain can be built from here (nothing
+    // secure, nothing that fits): the plain question it would have been.
+    if (chain) {
+      const q = this.chainQuestion();
+      if (q) return q;
+    }
+    // A COMPOUND THE HARD POOL DREW IS ALWAYS A PLAIN QUESTION: an unsecured
+    // compound is the compound ladder's to drill, alone.
     if (Math.abs(target - this.anchor) > 12) return this.intervalQuestion('interval', target);
-    if (gesture) return this.gestureQuestion(target);
     if (round) return this.startRound(target);
     return this.intervalQuestion('interval', target);
   }
@@ -2789,7 +3002,8 @@ export class Drill {
    * an `only` gate, so the engine's fallback still applies: nothing
    * unsecured fits -> a secure interval that fits -> nothing open fits at
    * all -> the gate is dropped (logged), never the drill. The plain slot only (interval,
-   * gesture, discrimination/focus); queued remediation and key walks keep
+   * the interval chain's first note -- a hard filter there, see buildChain --
+   * discrimination/focus); queued remediation and key walks keep
    * their own targets.
    */
   crossGate(only) {
@@ -3473,7 +3687,7 @@ export class Drill {
     const onsetMs = atAudio === null ? null : (atAudio - g.at) * 1000;
     const tol = Math.min(this.toleranceMs, 0.4 * g.gapMs);
     const inTime = correct && onsetMs !== null && Math.abs(onsetMs) <= tol;
-    // A gesture, a variant, the block's prime and a pair exposure are scored
+    // A gesture, an interval chain, a variant, the block's prime and a pair exposure are scored
     // like a passage for engine evidence: heard in context, they inform the
     // engine at passage scope but never
     // moves the interval tier ladder, which only clean isolated probes own.
@@ -3485,7 +3699,7 @@ export class Drill {
     // it: a player who never missed was still on tier 2 after 165 questions
     // (12 had counted), and the violinist on 09-27 had 59 of 667 count.
     const primeProbe = Boolean(q.prime) && this.entryLevel();
-    const passage = Boolean(q.phrase) || Boolean(q.gesture) || (Boolean(q.prime) && !primeProbe) || Boolean(q.exposure) || Boolean(q.correction) || Boolean(q.recovery);
+    const passage = Boolean(q.phrase) || Boolean(q.gesture) || Boolean(q.chain) || (Boolean(q.prime) && !primeProbe) || Boolean(q.exposure) || Boolean(q.correction) || Boolean(q.recovery);
     const rtNorm = inTime ? Math.min(Math.abs(onsetMs), this.beat * 1000) / this.beat : null;
     const from = exp.melodicFrom ?? exp.harmonicFrom ?? this.anchor;
     // The stage's credit: what this note counts as for the engine and the
@@ -3612,7 +3826,7 @@ export class Drill {
    * predicted it worse -- the melodic engine's estimate for the departure
    * that note was asked to make, or the harmonic engine's for the span --
    * and the other ear gets no trial for it. When both predicted it fine
-   * (>= DYAD_RUNG.high) it is a PROGRESSION miss: recorded, charged to
+   * (>= PREDICTS_FINE) it is a PROGRESSION miss: recorded, charged to
    * nothing, the voice-leading object that harmonic-motion scoring will be
    * designed from. A common tone that was not struck is the question's miss
    * and no ear's: a row.
@@ -3654,7 +3868,7 @@ export class Drill {
       if (e.unison) { charged = charged ?? 'unison'; continue; } // the note he was on, not struck: no ear
       const m = mAcc(e);
       const other = e === lo ? hi : lo;
-      if (m !== null && m >= DYAD_RUNG.high && hAcc >= DYAD_RUNG.high) { charged = 'progression'; continue; }
+      if (m !== null && m >= PREDICTS_FINE && hAcc >= PREDICTS_FINE) { charged = 'progression'; continue; }
       // The pair he played IS the pair that was asked (a semitone below asked,
       // a semitone above played: same sonority, wrong side of the anchor):
       // the harmonic ear cannot be the culprit, whatever it predicted. That is
@@ -3678,9 +3892,12 @@ export class Drill {
       // started within WIDE.reflexBeats, the line the WIDE records draw too.
       this.harmonic.reportResolved(null, { quick: (this.behind ?? 99) <= WIDE.reflexBeats });
     }
-    // The rung controller reads the slot's own dyads, per retrieval, never the unison.
-    // Wide dyads stay out of it: their difficulty is the span's, not the rung's.
-    if (plain && !wide) for (const e of [lo, hi]) if (!e.unison) this.noteRungRetrieval(regime === 'twohand' ? 3 : q.contains ? 1 : 2, ok(e));
+    // THE SPAN'S OWN RUNG (DYAD_SPAN_RUNGS, 2026-12-04): the slot's own dyads,
+    // one entry per QUESTION -- both notes right (the common tone included on
+    // rung 1), quick = started within WIDE.reflexBeats, as the harmonic
+    // engine's span reflex just above. Wide dyads stay out: their difficulty
+    // is the span's (WIDE), not the rung's.
+    if (plain && !wide && spanExpected >= 1) this.noteSpanRung(regime === 'twohand' ? 3 : q.contains ? 1 : 2, spanExpected, ok(lo) && ok(hi), (this.behind ?? 99) <= WIDE.reflexBeats);
     if (wide && WIDE_KINDS.has(q.kind)) this.noteWide(spanExpected, ok(lo) && ok(hi), ok(lo) && ok(hi) && (this.behind ?? 99) <= WIDE.reflexBeats);
     // The chord ladder's per-span windows (CHORD_LADDER): a plain dyad within
     // an octave, both notes right and started within WIDE.reflexBeats.
@@ -3897,7 +4114,9 @@ export class Drill {
       // never gives the verdict away -- that is the whole reason it follows
       // the ones you nailed. (Unless the session is ending here: WRAP.)
       if (!wrap) this.openWindow(q);
-    } else if (q.kind === 'gesture' || q.dyad) {
+    } else if (q.kind === 'gesture' || q.chain || q.dyad) {
+      // An interval chain into its rung record (CHAIN).
+      if (q.chain) this.scoreChain(q);
       // A chord into its window of the chord ladder (CHORD_LADDER): every
       // graded tone right, and started within WIDE.reflexBeats.
       if (q.kind === 'chord' && q.chordTones) {
@@ -3907,8 +4126,9 @@ export class Drill {
       }
       const timing = this.timing.notes && !this.timeClean ? ` (timing ${this.timing.inTime}/${this.timing.notes})` : '';
       if (timing) this.log(`  ${this.pitchClean ? 'right' : 'wrong'} notes${timing}`);
-      // Rung 3 follows a clean departure with both hands still down.
-      if (q.kind === 'dyad' && q.regime === 'departure' && this.pitchClean && this.hands && this.rungState().rung >= 3) this.chainDyad = true;
+      // Rung 3 follows a clean departure with both hands still down, once
+      // some span is secure at rung 2 (twohandDyad picks among those that fit).
+      if (q.kind === 'dyad' && q.regime === 'departure' && this.pitchClean && this.hands && this.twohandOpen()) this.chainDyad = true;
     }
     if (wrap) {
       this.endSession(wrap);
