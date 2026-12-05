@@ -330,11 +330,15 @@ const TEMPO_KINDS = new Set(['interval', 'discrimination', 'remediation', 'rewor
 // experience." The chain keeps that and makes it a measure: EACH INTERVAL
 // CLIMBS ITS OWN LADDER OF CONTEXT RUNGS. Rung 1 is the plain question (its
 // record is the engine's own, isSecure). Rung 2 is a two-note line from the
-// silent anchor, rung 3 a three-note line; the interval scored is the LAST
-// one, from the note before it. Every interval in a chain is already secure
-// on its own, so the only new thing asked is the context. An interval is a
-// candidate at rung r once it is secure at every rung below r; secure at r,
-// it is still asked there at RUNG_UPKEEP. Never the tier ladder.
+// silent anchor, rung 3 a three-note line. Every interval in a chain is
+// already secure on its own, so the only new thing asked is the context.
+// An interval is asked at its WORKING RUNG only -- the lowest it is not
+// secure at -- never below (2026-12-04, Caleb: "if an interval slips, it
+// should just drop a rung"). That is self-maintaining because EVERY NOTE IS
+// SCORED AT ITS POSITION (scoreChain): a rung-3 line's second note is a
+// rung-2 test of its own interval, so a slip there drops it back with no
+// upkeep. Secure at rung 3 (nothing left to climb) = asked at RUNG_UPKEEP,
+// so it never vanishes. Never the tier ladder.
 //   rate             the gesture's GESTURE_RATE, unchanged
 //   leap             |interval| at or above this is a leap...
 //   sameWayAfterLeap ...and the next note going the same way is wanted this
@@ -610,8 +614,12 @@ const LEVEL_NAMES = ['melody only', 'two voices', 'three voices', 'four-part cho
 // right / 42% quick, M6 69% / 23%). Now every simple span 1..12 has a record
 // per rung (the engine's record and test: right and quick, n >= 3, acc >=
 // 0.9, reflex >= 0.8), its WORKING RUNG is the lowest it is not secure at,
-// and the dyad slot serves each span at its own (dyadRungFor). Secure at a
-// rung = still asked there at RUNG_UPKEEP. A wide dyad (> 12) is its own
+// and the dyad slot serves each span at its own (dyadRungFor), never below
+// it (2026-12-04, Caleb): rung 2 is the setup every two-hand dyad is chained
+// from, so a slip at rung 2 drops a rung-3 span back by itself; nothing at
+// rung 2 holds a note, so a rung-1 slip goes unseen there (accepted -- the
+// held note is still asked in two-hand dyads where a hand stays and in the
+// placings). Secure at all three = asked at RUNG_UPKEEP. A wide dyad (> 12) is its own
 // skill (WIDE) and stays out, as it stayed out of the old controller.
 // SCORED per plain, non-wide dyad QUESTION (judgeSonority): right = both
 // notes right on absolute pitch (on rung 1 the common tone is one of them);
@@ -1292,13 +1300,13 @@ export class Drill {
    * THE INTERVAL CHAIN (Caleb, 2026-12-04; CHAIN, kv `melodicRungs`): a line
    * of two or three notes from the silent anchor, every interval in it
    * already secure on its own, so the one thing asked is the CONTEXT. The
-   * scored interval is the LAST one, from the note before it, at the chain's
-   * rung (2 = two notes, 3 = three). Shaped like the gesture it replaces:
+   * line has the chain's rung in notes (2 or 3); every note from the second
+   * on is scored at its position's rung (scoreChain). Shaped like the gesture it replaces:
    * silent free anchor a beat before, `optionalAnchor`, one note per beat.
    *
-   * THE TARGET FIRST: candidates are (d, r) for r in {2, 3} where d is
-   * secure at every rung below r (rung 1 = engine.isSecure; rung 2 = its own
-   * record), weight 1 while d is not secure at r and RUNG_UPKEEP once it is.
+   * THE TARGET FIRST: each rung-1-secure d is a candidate at its WORKING
+   * RUNG (2 unless secure at 2, else 3), weight 1; secure at 3 too -> rung 3
+   * at RUNG_UPKEEP. Never a rung below the working one (2026-12-04).
    * Then the earlier notes are built from rung-1-secure intervals around it.
    * A drawn (d, r) that cannot be built from here is dropped and the next
    * drawn, so one awkward anchor does not cost the slot; nothing at all ->
@@ -1323,11 +1331,8 @@ export class Drill {
     const keyOf = (d) => (d > 0 ? `+${d}` : `${d}`);
     const cands = [];
     for (const d of secure) {
-      for (const r of [2, 3]) {
-        let below = true;
-        for (let g = 2; g < r; g += 1) if (!this.melodicRungs.secure(g, keyOf(d))) below = false;
-        if (below) cands.push({ d, r, w: this.melodicRungs.secure(r, keyOf(d)) ? RUNG_UPKEEP : 1 });
-      }
+      const r = this.melodicRungs.secure(2, keyOf(d)) ? 3 : 2;
+      cands.push({ d, r, w: r === 3 && this.melodicRungs.secure(3, keyOf(d)) ? RUNG_UPKEEP : 1 });
     }
     while (cands.length > 0) {
       const pick = this.pickWeighted(cands);
@@ -1391,31 +1396,41 @@ export class Drill {
   }
 
   /**
-   * A chain's verdict at its rung (CHAIN). The LAST node counts toward the
-   * rung record only when every earlier node was right on its first attempt
-   * -- otherwise the line he was asked to hear it in never existed, and the
-   * last note is still graded right or wrong on absolute pitch (gradeNote)
-   * but the record is not touched. QUICK = the answer started within
-   * WIDE.reflexBeats (`behind`, counted from the first node's call: the
-   * engine's reflex line) AND the last node landed in time -- a line held
-   * together to its end, not a first note found fast and the rest searched.
-   * Passage-scope evidence for every note goes to the engine as the
-   * gesture's did (gradeNote); none of this touches the tier ladder.
+   * A chain's verdict (CHAIN). EVERY NOTE IS SCORED AT ITS POSITION
+   * (2026-12-04): the second note at rung 2, the third at rung 3, each as its
+   * own interval from the note before it -- but only while every earlier note
+   * was right on its first attempt; past the first wrong note the line he was
+   * asked to hear it in never existed, so the rest is still graded right or
+   * wrong on absolute pitch (gradeNote) but no rung record is touched. The
+   * first note is the plain question's own shape (rung 1, the engine's record)
+   * and is left to the engine, as before. Scoring every position is what
+   * makes the rungs self-maintaining without upkeep: a rung-3 line re-tests
+   * its middle interval at rung 2, so a slip there drops it back a rung.
+   * QUICK = the answer started within WIDE.reflexBeats (`behind`, counted
+   * from the first node's call: the engine's reflex line) AND that note
+   * landed in time. Passage-scope evidence for every note goes to the engine
+   * as the gesture's did (gradeNote); none of this touches the tier ladder.
    */
   scoreChain(q) {
-    const { rung, interval, key } = q.chain;
     const nodes = this.groups.flatMap((g) => g.notes).filter((x) => !x.free && !x.silent);
-    const last = nodes[nodes.length - 1];
-    if (!last) return;
-    if (!nodes.slice(0, -1).every((x) => x.played === x.midi)) {
-      this.log(`  (chain: an earlier note was wrong -- ${signed(interval)} not scored at rung ${rung})`);
+    if (nodes.length < 2 || nodes[0].played !== nodes[0].midi) {
+      if (nodes.length >= 2) this.log('  (chain: the first note was wrong -- nothing scored at a rung)');
       return;
     }
-    const right = last.played === last.midi;
-    const quick = right && (this.behind ?? 99) <= WIDE.reflexBeats && Boolean(last.inTime);
-    const { became, lost } = this.melodicRungs.score(rung, key, right, quick);
-    if (became) this.log(`  lines: ${signed(interval)} secure as ${CHAIN_RUNG_NAMES[rung]} (rung ${rung})${rung < 3 ? ' -- now asked as the third note too' : ''}`);
-    if (lost) this.log(`  lines: ${signed(interval)} no longer secure as ${CHAIN_RUNG_NAMES[rung]} (rung ${rung})`);
+    const keyOf = (d) => (d > 0 ? `+${d}` : `${d}`);
+    for (let i = 1; i < nodes.length; i += 1) {
+      const rung = i + 1;
+      const iv = nodes[i].midi - nodes[i - 1].midi;
+      const right = nodes[i].played === nodes[i].midi;
+      const quick = right && (this.behind ?? 99) <= WIDE.reflexBeats && Boolean(nodes[i].inTime);
+      const { became, lost } = this.melodicRungs.score(rung, keyOf(iv), right, quick);
+      if (became) this.log(`  lines: ${signed(iv)} secure as ${CHAIN_RUNG_NAMES[rung]} (rung ${rung})${rung < 3 ? ' -- now asked as the third note' : ''}`);
+      if (lost) this.log(`  lines: ${signed(iv)} no longer secure as ${CHAIN_RUNG_NAMES[rung]} (rung ${rung})${rung === 2 ? ' -- back to the second note' : ''}`);
+      if (!right) {
+        if (i + 1 < nodes.length) this.log(`  (chain: ${signed(iv)} missed -- the notes after it not scored at a rung)`);
+        return;
+      }
+    }
   }
 
   /**
@@ -1764,19 +1779,16 @@ export class Drill {
   /**
    * WHICH RUNG THE DYAD SLOT SERVES A SPAN AT (2026-12-04, DYAD_SPAN_RUNGS).
    * The harmonic ladder has already picked the span. Working rung 1 -> rung 1.
-   * Anything above -> rung 2, with a RUNG_UPKEEP chance of rung 1: at working
-   * rung 2 that is the upkeep the spec names; at working rung 3 (or secure at
-   * all three) rung 2 is the setup the two-hand chain needs (rung 3 is only
-   * ever served chained, after a clean departure with both hands down), and
-   * the same small chance keeps rung 1 from going unasked for good -- the
-   * upkeep rule is "never zero" (a judgment: the spec said rung 2 there).
+   * Anything above -> rung 2, never rung 1 again (2026-12-04, Caleb: a span
+   * that slips drops a rung by itself). At working rung 3 (or secure at all
+   * three) rung 2 is the setup the two-hand chain needs: rung 3 is only ever
+   * served chained, after a clean departure with both hands down.
    * A wide span is its own skill (WIDE), with no rung record: rung 1, the
    * anchor in the dyad.
    */
   dyadRungFor(span) {
     if (span > 12) return 1;
-    if (this.spanWorkingRung(span) === 1) return 1;
-    return Math.random() < RUNG_UPKEEP ? 1 : 2;
+    return this.spanWorkingRung(span) === 1 ? 1 : 2;
   }
 
   /** May rung 3 be asked at all: some span secure at rung 2 (each two-hand pick then checks what fits). */
