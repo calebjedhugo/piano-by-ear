@@ -488,6 +488,37 @@ export class Db {
   }
 
   /**
+   * EVERY CHAIN NOTE BY ITS PLACE (drill.js CHAIN, re-seeded once 2026-12-05),
+   * oldest first: each interval chain's first-attempt notes in position order
+   * (position 0, a sounded anchor, skipped), each as its signed interval from
+   * the note before it (the `anchor` column: the silent anchor for the first),
+   * up to and including the first wrong one -- the live rule. quick = right,
+   * started within `reflexBeats` (`behind`) and in time.
+   */
+  chainRungHistory(reflexBeats) {
+    const rows = this.db.prepare(`
+      SELECT session_id, question, position, ts, anchor, target, correct, behind, in_time FROM attempts
+      WHERE kind = 'interval chain' AND graded = 1 AND first_attempt = 1 AND position >= 1
+      ORDER BY ts, id`).all();
+    const byQ = new Map();
+    for (const r of rows) {
+      const k = `${r.session_id}:${r.question}`;
+      if (!byQ.has(k)) byQ.set(k, []);
+      byQ.get(k).push(r);
+    }
+    const out = [];
+    for (const xs of byQ.values()) {
+      xs.sort((a, b) => a.position - b.position);
+      for (const r of xs) {
+        const right = Boolean(r.correct);
+        out.push({ position: r.position, interval: r.target - r.anchor, right, quick: right && r.behind !== null && r.behind <= reflexBeats && Boolean(r.in_time), ts: r.ts });
+        if (!right) break;
+      }
+    }
+    return out.sort((a, b) => a.ts - b.ts);
+  }
+
+  /**
    * EACH DYAD SPAN'S RUNGS FROM HISTORY (drill.js DYAD_SPAN_RUNGS, seeded once
    * 2026-12-04), oldest first: every plain dyad (kind 'dyad' / 'dyad
    * discrimination', the questions the live record scores -- not the recovery

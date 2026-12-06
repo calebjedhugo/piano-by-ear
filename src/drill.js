@@ -334,17 +334,25 @@ const TEMPO_KINDS = new Set(['interval', 'discrimination', 'remediation', 'rewor
 // already secure on its own, so the only new thing asked is the context.
 // An interval is asked at its WORKING RUNG only -- the lowest it is not
 // secure at -- never below (2026-12-04, Caleb: "if an interval slips, it
-// should just drop a rung"). That is self-maintaining because EVERY NOTE IS
-// SCORED AT ITS POSITION (scoreChain): a rung-3 line's second note is a
-// rung-2 test of its own interval, so a slip there drops it back with no
-// upkeep. Secure at rung 3 (nothing left to climb) = asked at RUNG_UPKEEP,
+// should just drop a rung"). EVERY NOTE COUNTS, BY CONTEXT (2026-12-05,
+// Caleb: "all notes should count against the tier/note combination"): the
+// first and second notes of any line count at rung 2 ("in a line"), the
+// third at rung 3 -- each only while every note before it was right. On
+// 12-05 a line's FIRST note was 70-71% right at every size from 3 to 12
+// semitones (n 184) though each was secure alone (>= 90%), while the second
+// was 86% once the first was right: landing in a line, not continuing it,
+// was the gap, and the last-note-only rule never saw it. It stays
+// self-maintaining: a rung-3 line re-tests rung 2 through its first two
+// notes, so a slip there drops the interval back with no upkeep. Secure at rung 3 (nothing left to climb) = asked at RUNG_UPKEEP,
 // so it never vanishes. Never the tier ladder.
 //   rate             the gesture's GESTURE_RATE, unchanged
 //   leap             |interval| at or above this is a leap...
 //   sameWayAfterLeap ...and the next note going the same way is wanted this
 //                    much less (a leap turns back: the line's own grammar)
 const CHAIN = { rate: 0.34, leap: 5, sameWayAfterLeap: 0.3 };
-const CHAIN_RUNG_NAMES = { 2: 'the second note of a line', 3: 'the third note of a line' };
+const CHAIN_RUNG_NAMES = { 2: 'in a line', 3: 'as the third note of a line' };
+/** The rung a line's note counts at, by its 1-based position (CHAIN): the first two "in a line", the third at 3. */
+const chainRungAt = (pos) => (pos <= 2 ? 2 : 3);
 // THE KEY IS WALKED ON THE RUNGS ONCE THERE ARE RUNGS (2026-12-04, Caleb:
 // "once tiers get unlocked, the warm ups should start right in on the tiered
 // structure and also give the harmonic ones too"). The one-note walk (the
@@ -1051,6 +1059,19 @@ export class Drill {
       const sec = Object.keys(this.melodicRungs.state[2] || {}).filter((kk) => this.melodicRungs.secure(2, kk));
       this.log(`  lines seeded from ${rows.length} gestures: secure as the second note of a line: ${sec.length ? sec.join(', ') : 'none'}`);
     });
+    // EVERY NOTE COUNTS (2026-12-05): the melodic rungs rebuilt from scratch
+    // under the new rule -- the gestures' second notes as before (a gesture's
+    // first note was the hard pool's target, not a secure interval in a
+    // line, so it stays out), then every interval chain, every note by
+    // position (chainRungAt), oldest first.
+    this.db.runOnce('melodic-rungs-reseed-2026-12-05', () => {
+      const g = this.db.gestureRungHistory(WIDE.reflexBeats).map((r) => ({ rung: 2, key: r.interval > 0 ? `+${r.interval}` : `${r.interval}`, right: r.right, quick: r.quick, ts: r.ts }));
+      const c = this.db.chainRungHistory(WIDE.reflexBeats).map((r) => ({ rung: chainRungAt(r.position), key: r.interval > 0 ? `+${r.interval}` : `${r.interval}`, right: r.right, quick: r.quick, ts: r.ts }));
+      this.melodicRungs.state = {};
+      this.melodicRungs.replay([...g, ...c].sort((x, y) => x.ts - y.ts));
+      const sec = (r) => Object.keys(this.melodicRungs.state[r] || {}).filter((kk) => this.melodicRungs.secure(r, kk));
+      this.log(`  lines re-scored, every note by its place (${g.length} gestures, ${c.length} chain notes): secure in a line: ${sec(2).join(', ') || 'none'}; as a third note: ${sec(3).join(', ') || 'none'}`);
+    });
     // Each dyad span's rungs from the sonorities table, as live (DYAD_SPAN_RUNGS).
     this.db.runOnce('dyad-span-rungs-seed-2026-12-04', () => {
       const rows = this.db.dyadSpanRungHistory(WIDE.reflexBeats);
@@ -1399,6 +1420,10 @@ export class Drill {
         const steps = [...ivs, d];
         let wt = 1;
         steps.forEach((iv, i) => { wt *= turn(i === 0 ? into : steps[i - 1], iv) * lean(all[i]); });
+        // EVERY NOTE COUNTS (2026-12-05), so the earlier notes lean to what
+        // still needs that context too: secure at its position's rung ->
+        // RUNG_UPKEEP. The last is the drawn target, chosen by need already.
+        for (let i = 0; i < steps.length - 1; i += 1) if (this.melodicRungs.secure(chainRungAt(i + 1), steps[i] > 0 ? `+${steps[i]}` : `${steps[i]}`)) wt *= RUNG_UPKEEP;
         wt *= this.engine.centerPull(this.idx(a), this.idx(last));
         cands.push({ notes: all, w: wt });
         return;
@@ -1416,16 +1441,16 @@ export class Drill {
   }
 
   /**
-   * A chain's verdict (CHAIN). EVERY NOTE IS SCORED AT ITS POSITION
-   * (2026-12-04): the second note at rung 2, the third at rung 3, each as its
-   * own interval from the note before it -- but only while every earlier note
-   * was right on its first attempt; past the first wrong note the line he was
-   * asked to hear it in never existed, so the rest is still graded right or
-   * wrong on absolute pitch (gradeNote) but no rung record is touched. The
-   * first note is the plain question's own shape (rung 1, the engine's record)
-   * and is left to the engine, as before. Scoring every position is what
-   * makes the rungs self-maintaining without upkeep: a rung-3 line re-tests
-   * its middle interval at rung 2, so a slip there drops it back a rung.
+   * A chain's verdict (CHAIN). EVERY NOTE COUNTS, BY CONTEXT (2026-12-05):
+   * the first and second notes at rung 2, the third at rung 3 (chainRungAt),
+   * each as its own interval from the note before it -- the first from the
+   * silent anchor -- but only while every earlier note was right on its first
+   * attempt; past the first wrong note the line he was asked to hear it in
+   * never existed, so the rest is still graded right or wrong on absolute
+   * pitch (gradeNote) but no rung record is touched. WHY a counted note was
+   * missed (the interval, holding the line, the notes after it) is the
+   * read's question, not the record's: the record asks only whether the
+   * interval holds in that context, and the remedy is the same either way.
    * QUICK = the answer started within WIDE.reflexBeats (`behind`, counted
    * from the first node's call: the engine's reflex line) AND that note
    * landed in time. Passage-scope evidence for every note goes to the engine
@@ -1433,19 +1458,17 @@ export class Drill {
    */
   scoreChain(q) {
     const nodes = this.groups.flatMap((g) => g.notes).filter((x) => !x.free && !x.silent);
-    if (nodes.length < 2 || nodes[0].played !== nodes[0].midi) {
-      if (nodes.length >= 2) this.log('  (chain: the first note was wrong -- nothing scored at a rung)');
-      return;
-    }
+    const anchor = q.notes.find((x) => x.free)?.midi;
+    if (nodes.length < 2 || anchor === undefined) return;
     const keyOf = (d) => (d > 0 ? `+${d}` : `${d}`);
-    for (let i = 1; i < nodes.length; i += 1) {
-      const rung = i + 1;
-      const iv = nodes[i].midi - nodes[i - 1].midi;
+    for (let i = 0; i < nodes.length; i += 1) {
+      const rung = chainRungAt(i + 1);
+      const iv = nodes[i].midi - (i === 0 ? anchor : nodes[i - 1].midi);
       const right = nodes[i].played === nodes[i].midi;
       const quick = right && (this.behind ?? 99) <= WIDE.reflexBeats && Boolean(nodes[i].inTime);
       const { became, lost } = this.melodicRungs.score(rung, keyOf(iv), right, quick);
-      if (became) this.log(`  lines: ${signed(iv)} secure as ${CHAIN_RUNG_NAMES[rung]} (rung ${rung})${rung < 3 ? ' -- now asked as the third note' : ''}`);
-      if (lost) this.log(`  lines: ${signed(iv)} no longer secure as ${CHAIN_RUNG_NAMES[rung]} (rung ${rung})${rung === 2 ? ' -- back to the second note' : ''}`);
+      if (became) this.log(`  lines: ${signed(iv)} secure ${CHAIN_RUNG_NAMES[rung]} (rung ${rung})${rung < 3 ? ' -- now asked as the third note' : ''}`);
+      if (lost) this.log(`  lines: ${signed(iv)} no longer secure ${CHAIN_RUNG_NAMES[rung]} (rung ${rung})${rung === 2 ? ' -- back to two-note lines' : ''}`);
       if (!right) {
         if (i + 1 < nodes.length) this.log(`  (chain: ${signed(iv)} missed -- the notes after it not scored at a rung)`);
         return;
