@@ -482,7 +482,8 @@ export class Db {
       if (xs.length < 2 || !xs[0].correct) continue;
       const s = xs[1];
       const right = Boolean(s.correct);
-      out.push({ interval: s.target - s.anchor, right, quick: right && s.behind !== null && s.behind <= reflexBeats && Boolean(s.in_time), ts: s.ts });
+      // Quick from the call's last note (2026-12-07): the step sounds a beat after the target.
+      out.push({ interval: s.target - s.anchor, right, quick: right && s.behind !== null && s.behind <= 1 + reflexBeats && Boolean(s.in_time), ts: s.ts });
     }
     return out.sort((a, b) => a.ts - b.ts);
   }
@@ -509,9 +510,13 @@ export class Db {
     const out = [];
     for (const xs of byQ.values()) {
       xs.sort((a, b) => a.position - b.position);
+      // QUICK FROM THE CALL'S LAST NOTE (2026-12-07; drill.js tempoQuick):
+      // `behind` counts from the first node's call, and the last node sounds
+      // (nodes - 1) beats later.
+      const lastB = xs.length - 1;
       for (const r of xs) {
         const right = Boolean(r.correct);
-        out.push({ position: r.position, interval: r.target - r.anchor, right, quick: right && r.behind !== null && r.behind <= reflexBeats && Boolean(r.in_time), ts: r.ts });
+        out.push({ position: r.position, interval: r.target - r.anchor, right, quick: right && r.behind !== null && r.behind <= lastB + reflexBeats && Boolean(r.in_time), ts: r.ts });
         if (!right) break;
       }
     }

@@ -1064,7 +1064,8 @@ export class Drill {
     // first note was the hard pool's target, not a secure interval in a
     // line, so it stays out), then every interval chain, every note by
     // position (chainRungAt), oldest first.
-    this.db.runOnce('melodic-rungs-reseed-2026-12-05', () => {
+    // Re-run 2026-12-07 with quick read from the call's last note (tempoQuick).
+    this.db.runOnce('melodic-rungs-reseed-2026-12-07', () => {
       const g = this.db.gestureRungHistory(WIDE.reflexBeats).map((r) => ({ rung: 2, key: r.interval > 0 ? `+${r.interval}` : `${r.interval}`, right: r.right, quick: r.quick, ts: r.ts }));
       const c = this.db.chainRungHistory(WIDE.reflexBeats).map((r) => ({ rung: chainRungAt(r.position), key: r.interval > 0 ? `+${r.interval}` : `${r.interval}`, right: r.right, quick: r.quick, ts: r.ts }));
       this.melodicRungs.state = {};
@@ -1155,6 +1156,7 @@ export class Drill {
     this.hands = null;
     this.chainDyad = false; // serve a two-hand dyad next, off the hands just set
     this.warmupSet = null; // WARMUP: { pcs, uncovered } while a tiered key walk builds a question
+    this.lastChainLine = null; // the last chain's intervals, never served twice running (buildChain)
     this.prevSonority = null; // { question, spanExpected, spanPlayed } -- so a resolution reads as one
     this.lastInputAt = performance.now();
     this.lastPlayedAt = this.audio.now;
@@ -1376,14 +1378,14 @@ export class Drill {
     }
     while (cands.length > 0) {
       const pick = this.pickWeighted(cands);
-      const line = this.buildChain(pick.d, pick.r, secure);
+      const line = this.buildChain(pick.d, pick.r, secure, this.lastChainLine);
       if (line) {
         const a = this.anchor;
         const notes = [{ midi: a, b: -1, dur: 1, voice: 0, free: true, silent: true }, ...line.map((m, i) => ({ midi: m, b: i, dur: 1, voice: 0 }))];
         const ivs = line.map((m, i) => m - (i === 0 ? a : line[i - 1]));
         return {
           kind: 'interval chain',
-          chain: { rung: pick.r, interval: pick.d, key: keyOf(pick.d) },
+          chain: { rung: pick.r, interval: pick.d, key: keyOf(pick.d), line: ivs.join(',') },
           optionalAnchor: true,
           notes,
           meter: 4,
@@ -1396,7 +1398,7 @@ export class Drill {
   }
 
   /** The notes of a chain of `r` notes from the anchor whose last interval is `d`, the earlier ones drawn from `secure`; null if none fits. */
-  buildChain(d, r, secure) {
+  buildChain(d, r, secure, avoid = null) {
     const a = this.anchor;
     const w = this.win;
     const lo = Math.max(this.lo, w.lo);
@@ -1418,6 +1420,11 @@ export class Drill {
         if (notes.length === 0 && gate && !gate(this.idx(last))) return;
         const all = [...notes, last];
         const steps = [...ivs, d];
+        // NEVER THE SAME LINE TWICE RUNNING (2026-12-07): a new profile with
+        // only +-2 secure, in a narrow window, got "+2 -2" eight lines in a
+        // row. The previous chain's intervals are not a candidate; if nothing
+        // else fits, this (d, r) is dropped and the slot moves on.
+        if (avoid !== null && steps.join(',') === avoid) return;
         let wt = 1;
         steps.forEach((iv, i) => { wt *= turn(i === 0 ? into : steps[i - 1], iv) * lean(all[i]); });
         // EVERY NOTE COUNTS (2026-12-05), so the earlier notes lean to what
@@ -1451,10 +1458,10 @@ export class Drill {
    * missed (the interval, holding the line, the notes after it) is the
    * read's question, not the record's: the record asks only whether the
    * interval holds in that context, and the remedy is the same either way.
-   * QUICK = the answer started within WIDE.reflexBeats (`behind`, counted
-   * from the first node's call: the engine's reflex line) AND that note
-   * landed in time. Passage-scope evidence for every note goes to the engine
-   * as the gesture's did (gradeNote); none of this touches the tier ladder.
+   * QUICK = the answer started within WIDE.reflexBeats of the call's LAST
+   * note (tempoQuick; 2026-12-07) AND that note landed in time.
+   * Passage-scope evidence for every note goes to the engine as the
+   * gesture's did (gradeNote); none of this touches the tier ladder.
    */
   scoreChain(q) {
     const nodes = this.groups.flatMap((g) => g.notes).filter((x) => !x.free && !x.silent);
@@ -1465,7 +1472,14 @@ export class Drill {
       const rung = chainRungAt(i + 1);
       const iv = nodes[i].midi - (i === 0 ? anchor : nodes[i - 1].midi);
       const right = nodes[i].played === nodes[i].midi;
-      const quick = right && (this.behind ?? 99) <= WIDE.reflexBeats && Boolean(nodes[i].inTime);
+      // QUICK FROM THE CALL'S LAST NOTE (2026-12-07): `behind` counts from
+      // the first call note, so on a two-note line the prompt answer reads 3
+      // and "behind <= 2" was only met by starting before the call ended. A
+      // new profile's +-2 sat at 99-100% right and 0.4 reflex for 56 lines
+      // and rung 3 never opened. tempoQuick is the interval tempo's rule
+      // (2026-11-14, the same bug in the gesture): started within
+      // WIDE.reflexBeats of the call's last note.
+      const quick = right && this.tempoQuick(q) && Boolean(nodes[i].inTime);
       const { became, lost } = this.melodicRungs.score(rung, keyOf(iv), right, quick);
       if (became) this.log(`  lines: ${signed(iv)} secure ${CHAIN_RUNG_NAMES[rung]} (rung ${rung})${rung < 3 ? ' -- now asked as the third note' : ''}`);
       if (lost) this.log(`  lines: ${signed(iv)} no longer secure ${CHAIN_RUNG_NAMES[rung]} (rung ${rung})${rung === 2 ? ' -- back to two-note lines' : ''}`);
@@ -2089,12 +2103,23 @@ export class Drill {
     let q = null;
     try {
       const dyadFirst = p.turn % 2 === 1 && this.dyadsOpen();
-      const tryChain = () => this.chainQuestion();
+      // EVERY WARM-UP QUESTION REACHES A SET TONE NOT YET HEARD (2026-12-07):
+      // without it a new profile, whose only secure lines were +-2, walked
+      // the same two notes until the cap. None that does -> null, and the
+      // one-note walk finishes the set.
+      const news = (q) => q && q.notes.some((n) => !n.free && !n.silent && uncovered.has(((n.midi % 12) + 12) % 12));
+      const tryChain = () => {
+        for (let i = 0; i < WARMUP.dyadTries; i += 1) {
+          const c = this.chainQuestion();
+          if (news(c)) return c;
+        }
+        return null;
+      };
       const tryDyad = () => {
         if (!this.dyadsOpen()) return null;
         for (let i = 0; i < WARMUP.dyadTries; i += 1) {
           const d = this.dyadSlot(this.idx(this.anchor));
-          if (d) return d;
+          if (news(d)) return d;
         }
         return null;
       };
@@ -3261,6 +3286,7 @@ export class Drill {
     const q = this.nextQ || this.makeQuestion();
     this.nextQ = null;
     this.q = q;
+    if (q.chain) this.lastChainLine = q.chain.line; // served: never the same line next time (buildChain)
     this.questions += 1;
     if (this.block && KEYED_KINDS.has(q.kind) && !q.warmup) this.block.asked += 1; // the prime, retries, rounds, echoes and exposures are not the key's
     this.engine.beginQuestion();
