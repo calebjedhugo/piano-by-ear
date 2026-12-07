@@ -1157,6 +1157,7 @@ export class Drill {
     this.chainDyad = false; // serve a two-hand dyad next, off the hands just set
     this.warmupSet = null; // WARMUP: { pcs, uncovered } while a tiered key walk builds a question
     this.lastChainLine = null; // the last chain's intervals, never served twice running (buildChain)
+    this.bounces = 0; // plain questions in a row that returned to the note before (NO PING-PONG)
     this.prevSonority = null; // { question, spanExpected, spanPlayed } -- so a resolution reads as one
     this.lastInputAt = performance.now();
     this.lastPlayedAt = this.audio.now;
@@ -3118,6 +3119,32 @@ export class Drill {
       const q = this.chainQuestion();
       if (q) return q;
     }
+    // NO PING-PONG (2026-12-07, Caleb: "it asked me the same question many
+    // times in a row"). A new profile has one unsecured width, and below
+    // DIATONIC_TIERS only one direction stays in the key, so the hard pool
+    // walked the hand between the same two notes: E4 +3, G4 -3, E4 +3, G4 -3
+    // (since September; a new profile 12-07 had runs of five). One return to
+    // the note before is a question; a second in a row is a rut. Then the hand
+    // is moved first -- a line if one can be built, else an open interval
+    // (secure ones included) that lands anywhere but back -- and the hard
+    // width comes again from the new place.
+    if (!round && !engine.servedQueue && target === this.prevAnchor) {
+      if (this.bounces >= 1) {
+        this.bounces = 0;
+        const line = this.chainQuestion();
+        if (line) { this.log('  (the same two notes again: a line first, to move the hand)'); return line; }
+        const away = engine.nextTargetIndex(a, prev, {
+          bounds: { lo: this.idx(w.lo), hi: this.idx(w.hi) },
+          lean: this.keyLean(a),
+          only: this.crossGate((t) => t + this.lo !== this.prevAnchor && (engine.state.tiersUnlocked >= DIATONIC_TIERS || inKey(t))),
+        }) + this.lo;
+        if (away !== this.prevAnchor) { this.log('  (the same two notes again: somewhere else first, to move the hand)'); return this.intervalQuestion('interval', away); }
+      } else {
+        this.bounces += 1;
+      }
+    } else if (!engine.servedQueue) {
+      this.bounces = 0;
+    }
     // A COMPOUND THE HARD POOL DREW IS ALWAYS A PLAIN QUESTION: an unsecured
     // compound is the compound ladder's to drill, alone.
     if (Math.abs(target - this.anchor) > 12) return this.intervalQuestion('interval', target);
@@ -3287,6 +3314,7 @@ export class Drill {
     this.nextQ = null;
     this.q = q;
     if (q.chain) this.lastChainLine = q.chain.line; // served: never the same line next time (buildChain)
+    if (q.kind !== 'interval') this.bounces = 0; // anything else between: the hand has had another question
     this.questions += 1;
     if (this.block && KEYED_KINDS.has(q.kind) && !q.warmup) this.block.asked += 1; // the prime, retries, rounds, echoes and exposures are not the key's
     this.engine.beginQuestion();
