@@ -353,6 +353,54 @@ const CHAIN = { rate: 0.34, leap: 5, sameWayAfterLeap: 0.3 };
 const CHAIN_RUNG_NAMES = { 2: 'in a line', 3: 'as the third note of a line' };
 /** The rung a line's note counts at, by its 1-based position (CHAIN): the first two "in a line", the third at 3. */
 const chainRungAt = (pos) => (pos <= 2 ? 2 : 3);
+// AFTER A TWO-NOTE CHORD IS A CONTEXT RUNG (Caleb, 2026-12-07; kv
+// `afterDyad`, `afterDyadTarget`, `noteAfterDyad`). The first single note
+// after a dyad or chord question is a harder ask than the same note after
+// anything else: on the main profile, first attempts since 11-20, a single
+// interval right after a dyad/chord was 65% right (n 3,051) against 73%
+// after anything else (n 3,279), at the same average size; a line's first
+// note 69% against 84%. Only 11% of the after-dyad misses were the interval
+// taken from the dyad's BOTTOM note (which crossGate, 2026-11-15, already
+// guards); the rest are ordinary semitone and whole-step misses. So it is
+// not the other note pulling him off -- it is finding a single note at all
+// with two hands just down. Caleb's rule, as everywhere on the rungs: an
+// interval enters this context only once it is secure on its own, and is
+// asked there by need.
+//   THE NEXT SINGLE NOTE after a dyad/chord question (the plain slot, not a
+//   round, no stage pool) is drawn ONLY from intervals secure on their own
+//   (engine isSecure; open compounds on their own compound record, as a
+//   chain's notes are): weight 1 while not secure after a two-note chord,
+//   RUNG_UPKEEP once it is, times the key lean and the engine's centre pull,
+//   inside the window and the keyboard, through crossGate, and in the block
+//   key at the entry level. Nothing fits (a fresh profile with nothing
+//   secure) -> the slot asks what it always did, the hard pool's target.
+//   It is framed at the engine's scope 'after dyad' (a cell of its own): the
+//   interval's own record and the tier ladder never see it, as they never
+//   see a chain's notes -- a harder context must not knock an interval off
+//   the rung below. The fallback question is the hard pool's and is scored
+//   as it always was.
+//   A LINE served right after one: its first note leans by need here too
+//   (RUNG_UPKEEP once secure after a two-note chord), on top of its lean
+//   "in a line" (buildChain).
+//   SCORED: every first note answered right after a dyad/chord question --
+//   the single interval's note (whatever chose it), or a line's first note.
+//   right = first attempt right; quick = the rule each kind already uses: a
+//   single interval started within WIDE.reflexBeats, a line's first note
+//   tempoQuick (from the call's last note) and in time.
+//   ONE NOTE, TWO RECORDS: a line's first note right after a dyad counts
+//   both "in a line" (rung 2) and here. They are different contexts, each
+//   asked by its own need, and a record only answers "does this interval
+//   hold HERE" -- so one answer is evidence for both, and neither borrows
+//   the other's verdict.
+// The previous question is a "two-note chord" when its kind is one of these,
+// or a placing asked as a dyad (both hands down at once). Not the recovery
+// walk's 'dyad retry' / 'dyad transfer': it follows a dyad miss and is never
+// scored as a dyad anywhere (DYAD_SPAN_RUNGS keeps it out too).
+// 'dyad discrimination' is history (the confusion device was retired
+// 2026-12-07); it stays here so the seed reads its rows.
+const AFTER_DYAD_KINDS = new Set(['dyad', 'dyad discrimination', 'chord']);
+const isSonority = (q) => Boolean(q) && (AFTER_DYAD_KINDS.has(q.kind) || (q.kind === 'placing' && Boolean(q.dyad)));
+const AFTER_DYAD_RUNG = 'after'; // kv `afterDyad` = { "after": { "+5": rec } }: one rung
 // THE KEY IS WALKED ON THE RUNGS ONCE THERE ARE RUNGS (2026-12-04, Caleb:
 // "once tiers get unlocked, the warm ups should start right in on the tiered
 // structure and also give the harmonic ones too"). The one-note walk (the
@@ -756,6 +804,7 @@ export class Drill {
     // of a dyad span (DYAD_SPAN_RUNGS).
     this.melodicRungs = new RungBook(db.kv('melodicRungs'));
     this.spanRungs = new RungBook(db.kv('dyadSpanRungs'));
+    this.afterDyad = new RungBook(db.kv('afterDyad')); // the first single note after a two-note chord (AFTER_DYAD_KINDS)
     this.placingSpans = new Map(); // phrase id -> its placing span
     this.len = this.lenStore.load() || {};
     // The overall window (LEN) starts from the history already on record, so
@@ -1050,6 +1099,7 @@ export class Drill {
     // THE CONTEXT RUNGS START FROM HISTORY (2026-12-04, once per profile).
     this.melodicRungs = new RungBook(this.db.kv('melodicRungs'));
     this.spanRungs = new RungBook(this.db.kv('dyadSpanRungs'));
+    this.afterDyad = new RungBook(this.db.kv('afterDyad'));
     // A melodic rung 2 from the gestures: where a gesture's first note was
     // right, its second note's signed interval at rung 2 (the chain's rule;
     // quick = started within WIDE.reflexBeats and the step in time).
@@ -1079,6 +1129,16 @@ export class Drill {
       this.spanRungs.replay(rows.map((r) => ({ rung: r.rung, key: String(r.span), right: r.right, quick: r.quick, ts: r.ts })));
       const at = (r) => { const xs = []; for (let w = 1; w <= 12; w += 1) if (this.spanWorkingRung(w) === r) xs.push(intervalName(w)); return xs.length ? xs.join(' ') : '-'; };
       this.log(`  two-note chords seeded from ${rows.length} dyads, each size at its own rung: rung 1 ${at(1)}; rung 2 ${at(2)}; rung 3 ${at(3)}; secure at all three ${at(4)}`);
+    });
+    // AFTER A TWO-NOTE CHORD from history (2026-12-07, AFTER_DYAD_KINDS): every
+    // first-attempt first note of a plain interval or a line whose previous
+    // question in the session was a dyad/chord, oldest first, quick by each
+    // kind's live rule (Db.afterDyadHistory).
+    this.db.runOnce('after-dyad-seed-2026-12-07', () => {
+      const rows = this.db.afterDyadHistory(WIDE.reflexBeats);
+      this.afterDyad.replay(rows.map((r) => ({ rung: AFTER_DYAD_RUNG, key: signed(r.interval), right: r.right, quick: r.quick, ts: r.ts })));
+      const sec = Object.keys(this.afterDyad.state[AFTER_DYAD_RUNG] || {}).filter((kk) => this.afterDyad.secure(AFTER_DYAD_RUNG, kk));
+      this.log(`  after a two-note chord seeded from ${rows.length} first notes: secure ${sec.length ? sec.sort((x, y) => Number(x) - Number(y)).join(' ') : 'none'}`);
     });
     this.polyState = this.polyLevel();
     this.polyStore.save(this.polyState);
@@ -1158,6 +1218,7 @@ export class Drill {
     this.warmupSet = null; // WARMUP: { pcs, uncovered } while a tiered key walk builds a question
     this.lastChainLine = null; // the last chain's intervals, never served twice running (buildChain)
     this.bounces = 0; // plain questions in a row that returned to the note before (NO PING-PONG)
+    this.afterSonority = false; // the question just served was a dyad/chord (AFTER_DYAD_KINDS): set in beginQuestion
     this.prevSonority = null; // { question, spanExpected, spanPlayed } -- so a resolution reads as one
     this.lastInputAt = performance.now();
     this.lastPlayedAt = this.audio.now;
@@ -1366,10 +1427,8 @@ export class Drill {
    * centre pull on where the line ends, so chains do not walk the hand off.
    */
   chainQuestion() {
-    const e = this.engine;
     const k = this.block?.key ?? null;
-    const secure = [...this.secureDepartures()];
-    for (const c of e.openCompounds()) if (e.isSecure(c)) secure.push(c);
+    const secure = this.secureAlone();
     if (secure.length === 0) return null;
     const keyOf = (d) => (d > 0 ? `+${d}` : `${d}`);
     const cands = [];
@@ -1396,6 +1455,14 @@ export class Drill {
       cands.splice(cands.indexOf(pick), 1);
     }
     return null;
+  }
+
+  /** Every interval secure on its own: the open simple widths (secureDepartures) and the open compounds secure on their own compound record. What a line, and the note after a two-note chord, is built from. */
+  secureAlone() {
+    const e = this.engine;
+    const secure = [...this.secureDepartures()];
+    for (const c of e.openCompounds()) if (e.isSecure(c)) secure.push(c);
+    return secure;
   }
 
   /** The notes of a chain of `r` notes from the anchor whose last interval is `d`, the earlier ones drawn from `secure`; null if none fits. */
@@ -1432,6 +1499,9 @@ export class Drill {
         // still needs that context too: secure at its position's rung ->
         // RUNG_UPKEEP. The last is the drawn target, chosen by need already.
         for (let i = 0; i < steps.length - 1; i += 1) if (this.melodicRungs.secure(chainRungAt(i + 1), steps[i] > 0 ? `+${steps[i]}` : `${steps[i]}`)) wt *= RUNG_UPKEEP;
+        // AFTER A TWO-NOTE CHORD (2026-12-07, AFTER_DYAD_KINDS) the first
+        // note is in that context as well, and leans by its need there too.
+        if (this.afterSonority && this.afterDyad.secure(AFTER_DYAD_RUNG, signed(steps[0]))) wt *= RUNG_UPKEEP;
         wt *= this.engine.centerPull(this.idx(a), this.idx(last));
         cands.push({ notes: all, w: wt });
         return;
@@ -1481,6 +1551,9 @@ export class Drill {
       // (2026-11-14, the same bug in the gesture): started within
       // WIDE.reflexBeats of the call's last note.
       const quick = right && this.tempoQuick(q) && Boolean(nodes[i].inTime);
+      // Right after a two-note chord the first note counts there too: one
+      // answer, two contexts, two records (AFTER_DYAD_KINDS).
+      if (i === 0 && q.afterDyad) this.noteAfterDyad(iv, right, quick);
       const { became, lost } = this.melodicRungs.score(rung, keyOf(iv), right, quick);
       if (became) this.log(`  lines: ${signed(iv)} secure ${CHAIN_RUNG_NAMES[rung]} (rung ${rung})${rung < 3 ? ' -- now asked as the third note' : ''}`);
       if (lost) this.log(`  lines: ${signed(iv)} no longer secure ${CHAIN_RUNG_NAMES[rung]} (rung ${rung})${rung === 2 ? ' -- back to two-note lines' : ''}`);
@@ -3089,7 +3162,12 @@ export class Drill {
     // not the hard pool's to choose: THE ROUND STAYS AS IT WAS (2026-10-23).
     const chain = top && Math.random() < CHAIN.rate;
     const round = !chain && this.roundsOpen();
-    const target = engine.nextTargetIndex(a, prev, {
+    // AFTER A TWO-NOTE CHORD (2026-12-07, AFTER_DYAD_KINDS) the single note
+    // is drawn from intervals secure on their own, by need there; chosen
+    // first so the hard pool is not consulted for a question it will not
+    // serve. null (not after one, a round, nothing fits) = the slot as before.
+    const after = round ? null : this.afterDyadTarget(a, inKey);
+    const target = after !== null ? a + after + this.lo : engine.nextTargetIndex(a, prev, {
       // ALL SINGLE INTERVALS HARD (2026-10-23): only open intervals --
       // simple and compound -- that are not secure (engine.js `hard`). The
       // octave-wider coin flip is gone; compounds come from their own ladder.
@@ -3103,10 +3181,10 @@ export class Drill {
       // the key. Below DIATONIC_TIERS the target must actually be in it.
       only: this.crossGate(engine.state.tiersUnlocked < DIATONIC_TIERS ? inKey : null),
     }) + this.lo;
-    if (engine.lastFallback) this.log(`  (${engine.lastFallback}: asking from the whole open ladder)`);
+    if (after === null && engine.lastFallback) this.log(`  (${engine.lastFallback}: asking from the whole open ladder)`);
     const crossed = this.crossGate(null);
-    if (crossed && !crossed(target - this.lo)) this.log(`  (nothing open fits beside ${this.hands.filter((m) => m !== this.anchor).map(name).join(', ')} as well: asked anyway)`);
-    if (engine.servedQueue) return this.intervalQuestion('discrimination', target);
+    if (after === null && crossed && !crossed(target - this.lo)) this.log(`  (nothing open fits beside ${this.hands.filter((m) => m !== this.anchor).map(name).join(', ')} as well: asked anyway)`);
+    if (after === null && engine.servedQueue) return this.intervalQuestion('discrimination', target);
     // The chain picks its own scored interval (chainQuestion), so it is tried
     // BEFORE the compound check below: the gesture was built on the hard
     // pool's target and skipped whenever that was a compound, and on an
@@ -3118,6 +3196,18 @@ export class Drill {
     if (chain) {
       const q = this.chainQuestion();
       if (q) return q;
+    }
+    // The note after a two-note chord: framed at the engine's scope 'after
+    // dyad' (cells only -- the interval's own record and the tier ladder never
+    // see a harder context), scored into kv `afterDyad` (gradeNote). It never
+    // returns to the note before twice running (afterDyadTarget), so the
+    // ping-pong count only moves.
+    if (after !== null) {
+      this.bounces = target === this.prevAnchor ? this.bounces + 1 : 0;
+      engine.ask(after, a, prev, { scope: 'after dyad' });
+      const q = this.intervalQuestion('interval', target);
+      q.label += `, after a two-note chord${this.afterDyad.secure(AFTER_DYAD_RUNG, signed(after)) ? ' (secure there)' : ''}`;
+      return q;
     }
     // NO PING-PONG (2026-12-07, Caleb: "it asked me the same question many
     // times in a row"). A new profile has one unsecured width, and below
@@ -3150,6 +3240,41 @@ export class Drill {
     if (Math.abs(target - this.anchor) > 12) return this.intervalQuestion('interval', target);
     if (round) return this.startRound(target);
     return this.intervalQuestion('interval', target);
+  }
+
+  /**
+   * THE NEXT SINGLE NOTE AFTER A TWO-NOTE CHORD (2026-12-07, AFTER_DYAD_KINDS):
+   * a signed interval secure on its own, weighted by its need after a
+   * two-note chord (1 unsecured there, RUNG_UPKEEP secure) x the key lean x
+   * the centre pull; inside the window and the keyboard, through crossGate,
+   * in the block key at the entry level, never a second return to the note
+   * before (NO PING-PONG). null = not after one, a stage pool in force, or
+   * nothing fits: the plain slot asks what it always did.
+   */
+  afterDyadTarget(a, inKey) {
+    if (!this.afterSonority || this.stage.pool) return null;
+    const e = this.engine;
+    const lo = this.idx(this.win.lo);
+    const hi = this.idx(this.win.hi);
+    const gate = this.crossGate(this.entryLevel() ? inKey : null);
+    const lean = this.keyLean(a);
+    const cands = [];
+    for (const d of this.secureAlone()) {
+      const t = a + d;
+      if (!e.feasible(a, d) || t < lo || t > hi) continue;
+      if (gate && !gate(t)) continue;
+      if (this.bounces >= 1 && t + this.lo === this.prevAnchor) continue;
+      const need = this.afterDyad.secure(AFTER_DYAD_RUNG, signed(d)) ? RUNG_UPKEEP : 1;
+      cands.push({ d, w: need * (lean ? lean(t) : 1) * e.centerPull(a, t) });
+    }
+    return this.pickWeighted(cands)?.d ?? null;
+  }
+
+  /** One first note answered right after a two-note chord, into kv `afterDyad` (AFTER_DYAD_KINDS). */
+  noteAfterDyad(iv, right, quick) {
+    const { became, lost } = this.afterDyad.score(AFTER_DYAD_RUNG, signed(iv), right, quick);
+    if (became) this.log(`  after a dyad: ${signed(iv)} secure after a two-note chord`);
+    if (lost) this.log(`  after a dyad: ${signed(iv)} no longer secure after a two-note chord`);
   }
 
   /**
@@ -3313,6 +3438,12 @@ export class Drill {
     const q = this.nextQ || this.makeQuestion();
     this.nextQ = null;
     this.q = q;
+    // AFTER A TWO-NOTE CHORD (AFTER_DYAD_KINDS): a single interval or a line
+    // served straight after a dyad/chord question has its first note scored
+    // there too. Stamped as it is SERVED, so it is always what actually came
+    // before; a round's calls are kind 'round' and never count.
+    q.afterDyad = this.afterSonority && (q.kind === 'interval' || q.kind === 'interval chain');
+    this.afterSonority = isSonority(q);
     if (q.chain) this.lastChainLine = q.chain.line; // served: never the same line next time (buildChain)
     if (q.kind !== 'interval') this.bounces = 0; // anything else between: the hand has had another question
     this.questions += 1;
@@ -3919,6 +4050,9 @@ export class Drill {
         // AND on that beat -- the round's own test.
         const quick = correct && (q.round ? inTime : (this.behind ?? 99) <= WIDE.reflexBeats);
         this.engine.reportResolved(rtNorm, { quick });
+        // The single note after a two-note chord (AFTER_DYAD_KINDS), as asked
+        // (a compound as itself): right on first attempt, quick as above.
+        if (q.afterDyad && q.kind === 'interval') this.noteAfterDyad(raw, correct, quick);
       }
       if (exp.harmonicFrom !== null) {
         // By SIZE: a placing dyad's note sits below its reference, and a

@@ -9,7 +9,7 @@
 // record shape and the engine's test (engine.js newRecord / scoreRecord /
 // recordSecure), so "secure" means one thing everywhere in the drill.
 //
-// Two books use it, one kv each (shape `{ "<rung>": { "<key>": record } }`):
+// Three books use it, one kv each (shape `{ "<rung>": { "<key>": record } }`):
 //   melodicRungs   rungs 2 and 3 of a melodic interval: the last interval of
 //                  a two- or three-note line (drill.js CHAIN). Rung 1 is the
 //                  plain question and its record is the engine's own.
@@ -17,6 +17,9 @@
 //   dyadSpanRungs  rungs 1-3 of a two-note chord's simple span 1..12: on the
 //                  note you are on, away from it, each hand from its own
 //                  note (drill.js DYAD_SPAN_RUNGS). Keys are the span ("3").
+//   afterDyad      one rung, "after": the first single note after a dyad or
+//                  chord question -- a plain interval's, or a line's first
+//                  (drill.js AFTER_DYAD_KINDS, 2026-12-07). Keys are signed.
 // A record also counts `right` and `quick` answers, for the progress read
 // (scripts/progress.mjs); the test never reads them.
 //

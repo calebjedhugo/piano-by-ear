@@ -375,7 +375,9 @@ export class AdaptiveEngine {
     // Every scope but the isolated probe is its own cell family and nothing
     // else: 'passage', 'round', and the dyad rungs 'departure' (both notes
     // measured from the anchor being left) and 'twohand' (each hand from its
-    // own). None of them moves the tier ladder or the parent stats.
+    // own), and 'after dyad' (2026-12-07: the single note after a two-note
+    // chord, drill.js AFTER_DYAD_KINDS). None of them moves the tier ladder or
+    // the parent stats.
     if (scope !== 'interval') return [`${iKey}|src:${scope}`];
     const target = anchorIndex + interval;
     const keys = [`${iKey}|${colorOf(anchorIndex + this.pcOffset)}${colorOf(target + this.pcOffset)}`];

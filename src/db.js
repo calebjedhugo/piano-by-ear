@@ -524,6 +524,44 @@ export class Db {
   }
 
   /**
+   * THE FIRST NOTE AFTER A TWO-NOTE CHORD, FROM HISTORY (drill.js
+   * AFTER_DYAD_KINDS, seeded once 2026-12-07), oldest first: the first
+   * graded first-attempt note (lowest position >= 1; position 0 was a
+   * sounded anchor) of every 'interval' and 'interval chain' question whose
+   * PREVIOUS question in the same session (question - 1) was a dyad/chord --
+   * kind 'dyad', 'dyad discrimination' or 'chord', or a placing asked as a
+   * dyad (regime 'placing'). The signed interval from the note before it
+   * (`anchor`: the silent anchor). quick = right and, as live: a plain
+   * interval started within `reflexBeats` (`behind`); a line's first note
+   * within (nodes - 1) + `reflexBeats` -- `behind` counts from the first
+   * node's call, the line's last note sounds nodes - 1 beats later
+   * (tempoQuick) -- and in time.
+   */
+  afterDyadHistory(reflexBeats) {
+    const rows = this.db.prepare(`
+      SELECT a.session_id, a.question, a.kind, a.position, a.ts, a.anchor, a.target, a.correct, a.behind, a.in_time,
+             (SELECT COUNT(*) FROM attempts c WHERE c.session_id = a.session_id AND c.question = a.question
+                AND c.kind = a.kind AND c.graded = 1 AND c.first_attempt = 1 AND c.position >= 1) nodes
+      FROM attempts a
+      WHERE a.kind IN ('interval', 'interval chain') AND a.graded = 1 AND a.first_attempt = 1 AND a.position >= 1
+        AND EXISTS (SELECT 1 FROM attempts p WHERE p.session_id = a.session_id AND p.question = a.question - 1
+          AND (p.kind IN ('dyad', 'dyad discrimination', 'chord') OR (p.kind = 'placing' AND p.regime = 'placing')))
+      ORDER BY a.ts, a.id`).all();
+    const first = new Map(); // (session, question) -> its lowest-position row
+    for (const r of rows) {
+      const k = `${r.session_id}:${r.question}`;
+      const f = first.get(k);
+      if (!f || r.position < f.position) first.set(k, r);
+    }
+    return [...first.values()].map((r) => {
+      const right = Boolean(r.correct);
+      const within = r.kind === 'interval chain' ? r.nodes - 1 + reflexBeats : reflexBeats;
+      const quick = right && r.behind !== null && r.behind <= within && (r.kind !== 'interval chain' || Boolean(r.in_time));
+      return { interval: r.target - r.anchor, kind: r.kind, right, quick, ts: r.ts };
+    }).sort((a, b) => a.ts - b.ts);
+  }
+
+  /**
    * EACH DYAD SPAN'S RUNGS FROM HISTORY (drill.js DYAD_SPAN_RUNGS, seeded once
    * 2026-12-04), oldest first: every plain dyad (kind 'dyad' / 'dyad
    * discrimination', the questions the live record scores -- not the recovery

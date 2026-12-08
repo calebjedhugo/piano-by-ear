@@ -963,6 +963,14 @@ function section10() {
     }
   }
   printTable('Two-note chords: per span, per rung (1 = on the note you are on, 2 = away from it, 3 = each hand from its own note)', ['span', 'rung', ...head, 'working'], dyRows);
+  // AFTER A TWO-NOTE CHORD (2026-12-07, kv `afterDyad`, one rung "after"):
+  // the first single note after a dyad or chord question -- a plain
+  // interval's, or a line's first. "alone" = secure as the plain question
+  // (the engine's record): only those are drawn there by choice.
+  const ad = kvLoad('afterDyad')?.after || {};
+  const adRows = Object.keys(ad).sort((a, b) => Number(a) - Number(b))
+    .map((k) => [k, recordSecure(eng[k]) ? 'yes' : '', ...cells(ad[k])]);
+  printTable('After a two-note chord: the next single note or a line\'s first, per signed interval', ['interval', 'alone', ...head], adRows);
 }
 
 console.log('piano-by-ear progress report');
