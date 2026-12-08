@@ -65,10 +65,7 @@ Everything adapts:
   first-try success near 80%, unlocks the twelve simple intervals in
   aural-difficulty order, sometimes asks a secure one an octave wider (the
   octave is judged on its own), and counts an interval mastered only when
-  you hit it accurately **and** on the beat. A pair you keep confusing
-  (fourth and fifth, the two sixths) is asked once as a single call carrying
-  both, and then slipped in among the ordinary questions until it
-  separates. A second
+  you hit it accurately **and** on the beat. A second
   engine of the same kind tracks the intervals inside chords (see
   Polyphony below).
 - **What a note is graded on** depends on where you are. A beginner who
@@ -220,7 +217,7 @@ Every level keeps asking the kinds below it. A bad run (12 passages under
 
 Vertical hearing gets its own adaptive engine: every note above a chord's
 bass is an interval the **harmonic engine** tracks exactly as the melodic
-engine tracks steps and leaps, with its own tiers, confusion runs and
+engine tracks steps and leaps, with its own tiers and
 remediation. At level 1 and above every third plain question is a dyad
 chosen by that engine, and a chord note you miss in a passage comes back as
 a dyad. Chords are graded by onset group: play the notes of a chord in any

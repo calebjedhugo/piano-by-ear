@@ -66,12 +66,10 @@
 //              context rung (2 or 3) on a record of its own, never the tier
 //              ladder (CHAIN). Old 'gesture' rows -- the target, then a
 //              diatonic step -- are its history: rung 2's seed.
-//   discrimination: one of a confused pair (fourth/fifth, minor/major sixth)
-//              interleaved among plain questions in a constant register --
-//              two-label categorisation, not an A-B-A-B run.
-//   exposure:  both intervals of the pair in one call, from one anchor, every
-//              sixth pair trial: the labelled exposure that flanks the
-//              categorisation, asked back rather than merely played.
+//   discrimination / exposure / dyad discrimination: HISTORY. The confusion
+//              device (a confused pair interleaved among plain questions,
+//              and a both-of-them call) was retired 2026-12-07 (engine.js);
+//              its rows stay readable, nothing serves them.
 //   dyad/chord: (polyphony level >= 1) the anchor as a fixed bass with one or
 //              more notes above it, all together; each voice scored on its own.
 //              The top voice is heard for free (Fujioka 2005); the inner ones
@@ -2251,9 +2249,8 @@ export class Drill {
     };
     const span = this.harmonic.nextTargetIndex(a, null, { bounds: { lo: a + 1, hi: spanHi }, allowWide: triadOpen, wideMax: 12, wideRate: triadOpen ? DYAD_WIDE_RATE : 0, wideSizes: this.wideOpenSizes(), lean }) - a;
     if (span <= 0) return null;
-    const kind = this.harmonic.servedQueue ? 'dyad discrimination' : 'dyad';
     // Nothing secure fits for the departure: rung 1, as always.
-    return (this.dyadRungFor(span) === 2 ? this.departingDyad(kind, span) : null) ?? this.containingDyad(kind, span);
+    return (this.dyadRungFor(span) === 2 ? this.departingDyad('dyad', span) : null) ?? this.containingDyad('dyad', span);
   }
 
   /**
@@ -2517,40 +2514,6 @@ export class Drill {
       if (roll <= 0) return c;
     }
     return cands[cands.length - 1];
-  }
-
-  /**
-   * Both intervals of a confused pair from one anchor, in one call: the
-   * labelled exposure that flanks the categorisation trials. It is ASKED,
-   * not merely played -- there is no listening-only question in this drill.
-   * (Melodic: in turn, returning to the anchor between them. Harmonic: as
-   * two dyads.) Scored at passage scope: exposure, not a probe.
-   */
-  pairQuestion(pair, { harmonic = false } = {}) {
-    const a = this.anchor;
-    const ok = (iv) => a + iv >= this.lo && a + iv <= this.hi;
-    const ivs = [pair.a, pair.b].map((iv) => (ok(iv) ? iv : -iv)).filter(ok);
-    if (ivs.length < 2) return null;
-    const notes = [];
-    // Harmonic: the first dyad is a departure from the anchor (both notes
-    // from it, the anchor itself a required unison); the second is a two-hand
-    // step -- the bass holds (a unison from its own hand), the top moves from
-    // the note it was just on. buildGroups frames voice 1 from its previous
-    // note on its own; the common tones are marked so they are graded.
-    if (harmonic) ivs.forEach((iv, i) => notes.push(
-      { midi: a, b: i, dur: 1, voice: 0, unison: true, from: a, regime: i === 0 ? 'departure' : 'twohand' },
-      { midi: a + iv, b: i, dur: 1, voice: 1, from: i === 0 ? a : undefined, regime: i === 0 ? 'departure' : 'twohand' },
-    ));
-    else ivs.forEach((iv, i) => notes.push({ midi: a, b: i * 2, dur: 1, voice: 0, free: i === 0 }, { midi: a + iv, b: i * 2 + 1, dur: 1, voice: 0 }));
-    return {
-      kind: 'exposure',
-      exposure: true,
-      pair: harmonic,
-      optionalAnchor: true,
-      notes,
-      meter: 4,
-      label: `both: ${name(a)} ${harmonic ? '+' : '->'} ${signed(ivs[0])}, then ${signed(ivs[1])}`,
-    };
   }
 
   /**
@@ -3073,19 +3036,6 @@ export class Drill {
     // prime keeps the floor until its walk is done.
     if (this.priming) return this.primeQuestion();
     if (!this.block || this.block.asked >= BLOCK_QUESTIONS) return this.openBlock();
-    const pair = top ? engine.takeExposure() : null;
-    if (pair) {
-      const q = this.pairQuestion(pair);
-      if (q) return q;
-    }
-    // The harmonic exposure is a departure and then a two-hand step in one
-    // call -- the two-hand rung's shape -- so it waits for that rung: since
-    // 2026-12-04, for some span to be secure at rung 2 (DYAD_SPAN_RUNGS).
-    const dyadPair = top && dyads && this.twohandOpen() ? this.harmonic.takeExposure() : null;
-    if (dyadPair) {
-      const q = this.pairQuestion(dyadPair, { harmonic: true });
-      if (q) return q;
-    }
     while (this.remediationQueue.length > 0) {
       const raw = this.remediationQueue.shift();
       let iv = engine.inwardVariant(raw, a);
@@ -3184,7 +3134,6 @@ export class Drill {
     if (after === null && engine.lastFallback) this.log(`  (${engine.lastFallback}: asking from the whole open ladder)`);
     const crossed = this.crossGate(null);
     if (after === null && crossed && !crossed(target - this.lo)) this.log(`  (nothing open fits beside ${this.hands.filter((m) => m !== this.anchor).map(name).join(', ')} as well: asked anyway)`);
-    if (after === null && engine.servedQueue) return this.intervalQuestion('discrimination', target);
     // The chain picks its own scored interval (chainQuestion), so it is tried
     // BEFORE the compound check below: the gesture was built on the hard
     // pool's target and skipped whenever that was a compound, and on an
@@ -3218,7 +3167,7 @@ export class Drill {
     // is moved first -- a line if one can be built, else an open interval
     // (secure ones included) that lands anywhere but back -- and the hard
     // width comes again from the new place.
-    if (!round && !engine.servedQueue && target === this.prevAnchor) {
+    if (!round && target === this.prevAnchor) {
       if (this.bounces >= 1) {
         this.bounces = 0;
         const line = this.chainQuestion();
@@ -3232,7 +3181,7 @@ export class Drill {
       } else {
         this.bounces += 1;
       }
-    } else if (!engine.servedQueue) {
+    } else {
       this.bounces = 0;
     }
     // A COMPOUND THE HARD POOL DREW IS ALWAYS A PLAIN QUESTION: an unsecured
@@ -3292,7 +3241,7 @@ export class Drill {
    * unsecured fits -> a secure interval that fits -> nothing open fits at
    * all -> the gate is dropped (logged), never the drill. The plain slot only (interval,
    * the interval chain's first note -- a hard filter there, see buildChain --
-   * discrimination/focus); queued remediation and key walks keep
+   * and the note after a two-note chord, afterDyadTarget); queued remediation and key walks keep
    * their own targets.
    */
   crossGate(only) {
@@ -3447,7 +3396,7 @@ export class Drill {
     if (q.chain) this.lastChainLine = q.chain.line; // served: never the same line next time (buildChain)
     if (q.kind !== 'interval') this.bounces = 0; // anything else between: the hand has had another question
     this.questions += 1;
-    if (this.block && KEYED_KINDS.has(q.kind) && !q.warmup) this.block.asked += 1; // the prime, retries, rounds, echoes and exposures are not the key's
+    if (this.block && KEYED_KINDS.has(q.kind) && !q.warmup) this.block.asked += 1; // the prime, retries, rounds and echoes are not the key's
     this.engine.beginQuestion();
     this.harmonic.beginQuestion();
     this.meter = q.meter;
@@ -3984,7 +3933,7 @@ export class Drill {
     const onsetMs = atAudio === null ? null : (atAudio - g.at) * 1000;
     const tol = Math.min(this.toleranceMs, 0.4 * g.gapMs);
     const inTime = correct && onsetMs !== null && Math.abs(onsetMs) <= tol;
-    // A gesture, an interval chain, a variant, the block's prime and a pair exposure are scored
+    // A gesture, an interval chain, a variant and the block's prime are scored
     // like a passage for engine evidence: heard in context, they inform the
     // engine at passage scope but never
     // moves the interval tier ladder, which only clean isolated probes own.
@@ -3996,7 +3945,7 @@ export class Drill {
     // it: a player who never missed was still on tier 2 after 165 questions
     // (12 had counted), and the violinist on 09-27 had 59 of 667 count.
     const primeProbe = Boolean(q.prime) && this.entryLevel();
-    const passage = Boolean(q.phrase) || Boolean(q.gesture) || Boolean(q.chain) || (Boolean(q.prime) && !primeProbe) || Boolean(q.exposure) || Boolean(q.correction) || Boolean(q.recovery);
+    const passage = Boolean(q.phrase) || Boolean(q.gesture) || Boolean(q.chain) || (Boolean(q.prime) && !primeProbe) || Boolean(q.correction) || Boolean(q.recovery);
     const rtNorm = inTime ? Math.min(Math.abs(onsetMs), this.beat * 1000) / this.beat : null;
     const from = exp.melodicFrom ?? exp.harmonicFrom ?? this.anchor;
     // The stage's credit: what this note counts as for the engine and the
@@ -4019,7 +3968,7 @@ export class Drill {
       // is credited for it.
       if (q.compound && !correct && played !== null && Math.abs(played - exp.midi) === 12) heightErr = true;
     }
-    // A PAIR QUESTION (a dyad, a placing, the harmonic exposure) is judged
+    // A PAIR QUESTION (a dyad, a placing) is judged
     // when its group closes (judgeSonority): two notes carry two degrees of
     // freedom and a wrong one is charged to ONE ear, never both. Here only
     // the row is written.

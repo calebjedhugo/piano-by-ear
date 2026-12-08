@@ -92,25 +92,23 @@ const SECURE_REFLEX = 0.8;
 const ZPD_PEAK = 2.2;
 const REFLEX_PRIOR = 0.5; // an unmeasured record starts where acc does
 export const REVIEW_FULL_MS = 3 * 24 * 60 * 60 * 1000;
-const CONFUSION_THRESHOLD = 2;
 // Confusion evidence halves once a DAY, not once a session: sessions are often
 // one-minute bursts, and halving at each of them meant the evidence never
-// reached the threshold (16 discrimination questions in 1500 notes).
+// added up.
 const CONFUSION_HALF_LIFE_MS = 20 * 60 * 60 * 1000;
-// A confused pair is drilled as two-label categorisation INTERLEAVED among
-// ordinary questions (Goldstone 1994 acquired distinctiveness; Wong, Chen &
-// Lim 2021 interleaving beats blocking), not as an A-B-A-B run: about half of
-// the next FOCUS_TRIALS plain questions are one of the pair, in a constant
-// register, and the focus opens with one call that serves BOTH of them from
-// one anchor (practice + exposure, Little, Cheng & Wright 2019). That call is
-// played back like every other: nothing here is listen-only.
-const FOCUS_TRIALS = 30; // persists in state, so it spans sittings; Little et al. needed ~1000 trials over days
-const FOCUS_SHARE = 0.5;
-// A focus ask may end this far from home even when it moves away from it (see nextTargetIndex).
-const FOCUS_HOME_REACH = 9;
-const FOCUS_EXPOSE_EVERY = 6; // exposure recurs: a both-of-them call every this many pair trials
-const FOCUS_DONE_WINDOW = 8; // close early once the last N pair trials are this accurate
-const FOCUS_DONE_ACC = 0.85;
+// THE CONFUSION DEVICE IS RETIRED (Caleb, 2026-12-07). A confused pair (the
+// two sevenths, the sixths, fourth/fifth) used to open a FOCUS: about half of
+// the next 30 plain questions were one of the pair ('discrimination', after
+// Goldstone 1994 and Wong, Chen & Lim 2021), with a both-of-them call at its
+// opening and every sixth pair trial ('exposure', after Little, Cheng &
+// Wright 2019), on both engines ('dyad discrimination' on the harmonic one).
+// Over 11-16..12-04 his profile had ~1,300 discrimination questions and
+// ~1,000 exposure rows; the sevenths (+-10/+-11) stayed at 67-71% right, and
+// misses landing on the other seventh went 16% -> 29% -> 19%. He saw no value
+// in it and the numbers agree. The slots go to the ordinary questions.
+// `recordConfusion` still keeps the tally of which interval a miss landed on
+// (state.confusions, decaying by the day, cleared by a clean answer); it no
+// longer drives any question. Old rows of those kinds stay readable.
 export const WARMUP_QUESTIONS = 5;
 const CELL_SHRINK_K = 4;
 const LOCKED_SCORE = 0.25; // phrase score for an interval outside the unlocked tiers
@@ -137,7 +135,6 @@ function freshState(minTiers = MIN_TIERS) {
     cells: {},
     confusions: {},
     confusionsDecayedAt: 0,
-    focus: null, // { a, b, left, expose } the confused pair being categorised
     compoundTiers: 0, // COMPOUND_WIDTHS open (melodic engine only)
     attemptsSinceCompoundChange: 0,
   };
@@ -209,7 +206,7 @@ export class AdaptiveEngine {
     this.state = loaded && loaded.version === SCHEMA_VERSION ? loaded : freshState(minTiers);
     if (this.state.tiersUnlocked < minTiers) this.state.tiersUnlocked = minTiers;
     if (!this.state.cells) this.state.cells = {};
-    if (!('focus' in this.state)) this.state.focus = null;
+    delete this.state.focus; // the retired confusion focus (2026-12-07): a saved one is dropped
     if (!this.state.confusionsDecayedAt) this.state.confusionsDecayedAt = 0;
     // The ladder used to run on into compound intervals; those tiers fold away.
     if (this.state.tiersUnlocked > TIER_WIDTHS.length) this.state.tiersUnlocked = TIER_WIDTHS.length;
@@ -251,21 +248,6 @@ export class AdaptiveEngine {
       }
       this.state.confusionsDecayedAt = now;
     }
-  }
-
-  /** The confused pair in focus, if any: { a, b, left, expose }. */
-  get focus() {
-    return this.state.focus;
-  }
-
-  /** True once, when a focus has just opened (and every FOCUS_EXPOSE_EVERY
-   *  trials after): the drill asks for both intervals in one call. */
-  takeExposure() {
-    const f = this.state.focus;
-    if (!f || !f.expose) return null;
-    f.expose = false;
-    this.save();
-    return { a: f.a, b: f.b };
   }
 
   /** Called once per question of either kind (drives the warm-up ramp). */
@@ -523,11 +505,7 @@ export class AdaptiveEngine {
   }
 
   /**
-   * Choose the next target index from `anchorIndex`. Discrimination runs
-   * take priority; infeasible entries wait for a later anchor instead of
-   * being lost.
-   */
-  /**
+   * Choose the next target index from `anchorIndex`.
    * @param {object} [opts]
    * @param {boolean} [opts.hard]       the melodic plain slot: only open intervals (simple and compound) that are not secure
    * @param {boolean} [opts.allowWide]  may ask a secure interval an octave wider (the dyad slot)
@@ -541,7 +519,6 @@ export class AdaptiveEngine {
    * @param {number[]|null} [opts.wideSizes]  the compound sizes the wide ask may produce (null = the drawn span + 12)
    */
   nextTargetIndex(anchorIndex, prevIndex = this.prevAnchorIndex, { hard = false, allowWide = false, pool: poolOverride = null, bounds = null, extraTiers = 0, lean = null, only = null, scope = 'interval', wideMax = WIDE_MAX_SIMPLE, wideRate = 0, wideSizes = null } = {}) {
-    this.servedQueue = false;
     this.lastWide = false;
     this.lastFallback = null;
     const inBounds = (t) => !bounds || (t >= bounds.lo && t <= bounds.hi);
@@ -549,43 +526,6 @@ export class AdaptiveEngine {
     // uses it), applied after bounds and dropped if it would leave nothing --
     // a filter must never be able to end the drill.
     const allowed = (t) => inBounds(t) && (!only || only(t));
-    this.lastFromFocus = false;
-    const f = this.state.focus;
-    // Never inside a round: its evidence is scoped away, so a focus trial
-    // served there would be spent without being seen.
-    if (!poolOverride && scope !== 'round' && f && f.left > 0 && Math.random() < FOCUS_SHARE) {
-      // One of the confused pair, in its own direction so the register stays
-      // put (register and direction shift perceived size); flipped only when
-      // the keyboard runs out.
-      const pick = Math.random() < 0.5 ? f.a : f.b;
-      // `allowed`, not just inBounds: the focus branch returns before the pool
-      // is ever built, so the entry level's key gate has to be applied here
-      // too or a confused pair is the one thing that still lands on a black
-      // key. When neither direction fits the key, the focus is not served at
-      // all this time (and no trial is spent) -- the pool below is filtered.
-      const ok = (iv) => this.feasible(anchorIndex, iv) && allowed(anchorIndex + iv);
-      const dir = ok(pick) ? pick : ok(-pick) ? -pick : null;
-      // NOT AWAY FROM HOME (2026-11-10). Served in its own direction, a
-      // rising pair (+8/+9) climbed every time it came up -- 7 of 10 up in his
-      // first sitting with the home register, 8-9 semitones each, and in the
-      // sim it carried an A2 start to Bb4 within a dozen questions. Now it is
-      // served only where it does not end farther from home than it started,
-      // or ends within FOCUS_HOME_REACH of it; otherwise not this time, and no
-      // trial is spent (the key gate's rule above).
-      const center = this.home ?? this.range / 2;
-      const iv = dir !== null && Math.abs(anchorIndex + dir - center) <= Math.max(Math.abs(anchorIndex - center), FOCUS_HOME_REACH) ? dir : null;
-      if (iv !== null) {
-        f.left -= 1;
-        f.served = (f.served || 0) + 1;
-        if (f.served % FOCUS_EXPOSE_EVERY === 0) f.expose = true;
-        if (f.left <= 0) this.state.focus = null;
-        this.save();
-        this.servedQueue = true;
-        this.lastFromFocus = true;
-        return this.ask(iv, anchorIndex, prevIndex, { scope });
-      }
-    }
-
     const now = Date.now();
     let pool;
     if (poolOverride) {
@@ -715,7 +655,7 @@ export class AdaptiveEngine {
     return Math.abs(interval) === 2 || this.unlockedWidth(interval);
   }
 
-  /** Widths currently in play (unlocked tiers), for gating discrimination. */
+  /** Widths currently in play (unlocked tiers). */
   unlockedWidth(w) {
     return TIER_WIDTHS.slice(0, this.state.tiersUnlocked).includes(Math.abs(w));
   }
@@ -740,16 +680,10 @@ export class AdaptiveEngine {
     const wt = Math.abs(tapped);
     const fourthFifth = (wa === 5 && wt === 7) || (wa === 7 && wt === 5);
     if (Math.abs(wa - wt) > 1 && !fourthFifth) return;
+    // A TALLY ONLY since 2026-12-07 (the focus it used to open is retired):
+    // it no longer resets at a threshold, it just counts, halving by the day.
     const key = `${AdaptiveEngine.key(asked)}|${AdaptiveEngine.key(tapped)}`;
-    const count = (this.state.confusions[key] || 0) + weight;
-    if (count >= CONFUSION_THRESHOLD) {
-      delete this.state.confusions[key];
-      if (!this.state.focus) { // one pair at a time, never a cascade
-        this.state.focus = { a: asked, b: tapped, left: FOCUS_TRIALS, expose: true };
-      }
-    } else {
-      this.state.confusions[key] = count;
-    }
+    this.state.confusions[key] = (this.state.confusions[key] || 0) + weight;
   }
 
   /** A clean success clears the interval's standing confusion pairs. */
@@ -770,13 +704,6 @@ export class AdaptiveEngine {
    */
   reportResolved(rtNorm, { quick = false } = {}) {
     const missed = this.pending !== null;
-    // A focus closes early once the pair has separated.
-    const f = this.state.focus;
-    if (this.lastFromFocus && f) {
-      f.recent = [...(f.recent || []), missed ? 0 : 1].slice(-FOCUS_DONE_WINDOW);
-      if (f.recent.length >= FOCUS_DONE_WINDOW && f.recent.reduce((a, b) => a + b, 0) / f.recent.length >= FOCUS_DONE_ACC) this.state.focus = null;
-      this.lastFromFocus = false;
-    }
     const asked = missed ? this.pending.asked : this.lastAsked;
     const cells = missed ? this.pending.cells : this.lastAskedCells;
     const scope = missed ? this.pending.scope : this.lastScope;
