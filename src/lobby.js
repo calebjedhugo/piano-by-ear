@@ -76,8 +76,9 @@ export class Lobby {
    * @param {import('./sync.js').Sync} deps.sync
    * @param {(name: string|null) => void} deps.announce  who is loaded, for the launcher
    * @param {(msg: string) => void} deps.log
+   * @param {(name: string) => any} [deps.openDb]  a profile's Db alone (no drill), for catchUp
    */
-  constructor({ audio, roster, open, dbPath, sync, announce, log }) {
+  constructor({ audio, roster, open, dbPath, sync, announce, log, openDb = null }) {
     this.audio = audio;
     this.roster = roster;
     this.open = open;
@@ -90,6 +91,14 @@ export class Lobby {
     this.pending = new Set(); // the chord being played, collected across releases
     this.decideAt = null;
     this.needsSync = false; // a sitting has happened that the pi has not got
+    // OWED (2026-12-12): profiles whose session-over sync was skipped (this
+    // Mac locked, the pi away). catchUp() sends them as soon as sync can work
+    // again, instead of waiting for the next chord -- the other Mac may be
+    // played first, and the ladder state (kv) does not merge: the copy played
+    // last wins and the other is archived. The rows are safe either way.
+    this.owed = new Set();
+    this.openDb = openDb;
+    if (sync) sync.onBack = () => this.catchUp();
     this.closeAt = null; // the session is over and the door is closing
     this.idleSince = performance.now();
     this.timer = setInterval(() => this.tick(), TICK_MS);
@@ -189,6 +198,7 @@ export class Lobby {
     this.profile = { name, guest, ...opened, synced: false };
     // A guest leaves no trace and has nothing to merge.
     if (!guest) this.profile.synced = this.sync.run(opened.db, name, { reason: 'opening' }).ok;
+    if (this.profile.synced) this.owed.delete(name);
     this.roster.touch(name);
     this.announce(name);
     this.idleSince = performance.now();
@@ -230,7 +240,11 @@ export class Lobby {
     // Only if a sitting actually happened: opening a profile and walking away
     // without playing has nothing to send.
     let { synced } = this.profile;
-    if (!guest && this.needsSync) synced = this.sync.run(db, name, { reason: 'session over' }).ok;
+    if (!guest && (this.needsSync || this.owed.has(name))) {
+      synced = this.sync.run(db, name, { reason: 'session over' }).ok;
+      if (synced) this.owed.delete(name);
+      else this.owed.add(name);
+    }
     if (guest) db.close();
     else keepOrForget({ name, db, dbPath: this.dbPath, roster: this.roster, sync: this.sync, synced, log: this.log });
     // And take the roster while nobody is waiting on us: retirements, new
@@ -245,6 +259,28 @@ export class Lobby {
     this.decideAt = null;
     this.announce(null);
     this.log(`${name} closed (${reason}). Play your chord to come back.`);
+  }
+
+  /**
+   * Sync can work again (sync.js onBack: this Mac unlocked, or the pi back):
+   * send what is OWED. Only with the door shut -- a sitting in progress is
+   * synced by its own session-over, and a sync here would stall its timing.
+   */
+  catchUp() {
+    if (this.loaded || this.pending.size || this.decideAt) return;
+    for (const name of [...this.owed]) {
+      if (!this.openDb) break;
+      let db = null;
+      try {
+        db = this.openDb(name);
+        if (this.sync.run(db, name, { reason: 'catching up' }).ok) this.owed.delete(name);
+      } catch (err) {
+        this.log(`could not catch up ${name}: ${err.message}`);
+      } finally {
+        db?.close();
+      }
+    }
+    this.sync.syncRoster(this.roster);
   }
 
   stop() {

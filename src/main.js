@@ -212,6 +212,7 @@ const lobby = new Lobby({
   sync,
   dbPath,
   open: openProfile,
+  openDb: (name) => new Db(dbPath(name)),
   announce: (name) => {
     try {
       writeFileSync(join(DATA, 'current-user'), name ?? '');

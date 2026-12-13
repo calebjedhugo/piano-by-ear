@@ -54,6 +54,18 @@ const PREFLIGHT_MS = 1500;
 const OFFLINE_RECHECK_MS = 30000;
 const PROBE_TIMEOUT_MS = 5000;
 const UNREACHABLE = /Connection|timed out|ETIMEDOUT|Could not resolve|No route|refused|Network is unreachable/i;
+// A LOCKED MAC CANNOT SIGN (2026-12-12). A sync key kept in the Secure
+// Enclave (Secretive and the like) signs only while the Mac is unlocked.
+// Played with the screen locked, every sync after the first quiet minute
+// failed, and the log called it "the pi is not reachable" for four and a half
+// hours while the pi answered every knock. Now an ssh or scp that fails while
+// this Mac is locked marks the sync WAITING FOR UNLOCK: every sync after it is
+// skipped without dialing (no point, and no key prompt per attempt), the lock
+// is checked every UNLOCK_RECHECK_MS, and the moment it is unlocked `onBack`
+// runs (lobby.js catchUp) so the sittings played locked reach the pi then,
+// not at the next chord. A key that CAN sign while locked never trips this:
+// it only reads the lock after a failure.
+const UNLOCK_RECHECK_MS = 30000;
 
 // OFF UNLESS A MACHINE SAYS OTHERWISE (2026-10-10). The app is shared with
 // people who have no pi; a default that dials an ssh host would cost every one
@@ -96,6 +108,10 @@ export class Sync {
     this.offline = false;
     this.probeTimer = null;
     this.lastContact = 0;
+    this.locked = false; // a sync failed while this Mac was locked (LOCKED MAC above)
+    this.unlockTimer = null;
+    /** Called when sync can work again (unlocked, or the pi is back): lobby.js catchUp. */
+    this.onBack = null;
   }
 
   get enabled() {
@@ -112,12 +128,16 @@ export class Sync {
       return out;
     } catch (err) {
       this.noteFailure(err);
-      throw err;
+      throw this.locked ? lockedError() : err;
     }
   }
 
   /** Known offline, or not answering a quick knock: fail now, without dialing (FAIL FAST above). */
   guard() {
+    if (this.locked) {
+      if (macLocked() === true) throw lockedError();
+      this.locked = false; // unlocked before the recheck noticed: go ahead
+    }
     if (!this.offline && Date.now() - this.lastContact > CONTACT_FRESH_MS) {
       if (this.knock()) this.lastContact = Date.now();
       else this.noteFailure({ stderr: 'Connection: no answer on the ssh port' });
@@ -141,10 +161,31 @@ export class Sync {
   noteFailure(err) {
     if (err?.offline) return;
     const said = `${err?.stderr ?? ''} ${err?.code ?? ''}`;
+    // ssh's own failures exit 255 (a remote command's failure exits with its
+    // own status); scp's are read from its words.
+    const transport = err?.status === 255 || UNREACHABLE.test(said) || /Permission denied|agent|sign/i.test(said);
+    if (transport && macLocked() === true) {
+      if (!this.locked) this.log('  sync: this Mac is locked, and its sync key cannot sign until it is unlocked -- playing on the local copy, syncing when it unlocks');
+      this.locked = true;
+      this.scheduleUnlockCheck();
+      return;
+    }
     if (!UNREACHABLE.test(said)) return;
     this.offline = true;
     this.log('  sync: the pi is not reachable -- skipping every sync until it answers (checking every 30 s in the background)');
     this.scheduleProbe();
+  }
+
+  scheduleUnlockCheck() {
+    clearTimeout(this.unlockTimer);
+    this.unlockTimer = setTimeout(() => {
+      if (!this.locked) return;
+      if (macLocked() === true) return this.scheduleUnlockCheck();
+      this.locked = false;
+      this.log('  sync: this Mac is unlocked -- catching up');
+      this.onBack?.();
+    }, UNLOCK_RECHECK_MS);
+    this.unlockTimer.unref?.();
   }
 
   scheduleProbe() {
@@ -178,6 +219,7 @@ export class Sync {
         this.offline = false;
         this.lastContact = Date.now();
         this.log('  sync: the pi is reachable again');
+        this.onBack?.();
       } else this.scheduleProbe();
     };
     sock.setTimeout(PROBE_TIMEOUT_MS, () => done(false));
@@ -202,7 +244,7 @@ export class Sync {
       this.lastContact = Date.now();
     } catch (err) {
       this.noteFailure(err);
-      throw err;
+      throw this.locked ? lockedError() : err;
     }
   }
 
@@ -447,12 +489,40 @@ export class Sync {
 
 /** The first line of an ssh failure, in words that mean something in the log. */
 function short(err) {
+  if (err?.locked) return 'this Mac is locked';
   const msg = String(err?.message ?? err);
   if (/Connection|timed out|ETIMEDOUT|Could not resolve|No route|refused/i.test(msg)) return 'the pi is not reachable';
   // A remote command that ran and failed: its own words (sqlite3's error,
   // say), not the ssh command line that carried it.
   const said = String(err?.stderr ?? '').split('\n').map((l) => l.trim()).find(Boolean);
   return said ? `the pi said: ${said}` : msg.split('\n')[0];
+}
+
+/** Thrown instead of dialing while a sync waits for this Mac to unlock (LOCKED MAC above). */
+function lockedError() {
+  return Object.assign(new Error('skipped: this Mac is locked'), { offline: true, locked: true });
+}
+
+/**
+ * Whether this login's screen is locked: true / false, or null when it cannot
+ * be told (not a Mac, no console session of ours). macOS lists each console
+ * session under IOConsoleUsers, and a locked one carries
+ * "CGSSessionScreenIsLocked"=Yes. A session switched away from (another login
+ * in front) counts as locked: its keys are no more reachable.
+ */
+export function macLocked() {
+  if (process.platform !== 'darwin') return null;
+  try {
+    const out = execFileSync('ioreg', ['-n', 'Root', '-d1'], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] });
+    const users = out.match(/"IOConsoleUsers" = \((.*)\)/)?.[1];
+    if (!users) return null;
+    const uid = new RegExp(`"kCGSSessionUserIDKey"=${process.getuid()}(?!\\d)`);
+    const mine = users.split('},{').find((s) => uid.test(s));
+    if (!mine) return null;
+    return /"CGSSessionScreenIsLocked"=Yes/.test(mine) || /"kCGSSessionOnConsoleKey"=No/.test(mine);
+  } catch {
+    return null;
+  }
 }
 
 /** Profile names come from roster.js and are already tame; belt and braces. */
