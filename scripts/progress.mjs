@@ -932,10 +932,20 @@ function section9() {
 // and acc/reflex are the drill's EWMAs (alpha 0.3: the last few answers
 // weigh most). n / right / quick are counts (right AND quick for quick);
 // secure = n >= 3, acc >= 0.9, reflex >= 0.8. Melodic rung 1 has no counts.
+// DROPPED (2026-12-12, src/contextrungs.js DROP): on the row of the rung a
+// context dropped FROM, "-> <rung> (s/3)" while dropped (s = the right-and-
+// quick run it re-climbs on), "back (n/2)" in the answers after it came back
+// up (the trigger re-arms at 2). Each book's kv keeps them under `drops`.
 function kvLoad(key) {
   const row = db.prepare('SELECT value FROM kv WHERE key = ?').get(key);
   if (!row) return null;
   try { return JSON.parse(row.value); } catch { return null; }
+}
+function dropCell(drops, key, rung, alone = null) { // alone: the book's rung that means the plain question
+  const d = drops?.[key];
+  if (!d || String(d.from) !== String(rung)) return '';
+  if (d.back !== undefined) return `back (${d.back}/2)`;
+  return `-> ${alone !== null && String(d.at) === String(alone) ? 'alone' : `rung ${d.at}`} (${d.streak}/3)`;
 }
 function section10() {
   console.log('\n=== 10. Context rungs (each interval at its own rung; whole history) ===');
@@ -948,29 +958,32 @@ function section10() {
   const melRows = [];
   for (const k of [...keys].sort((a, b) => Number(a) - Number(b))) {
     const rows = [['1', eng[k] ? { ...eng[k], right: undefined, quick: undefined } : null], ['2', mel[2]?.[k]], ['3', mel[3]?.[k]]];
-    for (const [rung, rec] of rows) if (rec) melRows.push([k, rung, ...cells(rec)]);
+    for (const [rung, rec] of rows) if (rec) melRows.push([k, rung, ...cells(rec), dropCell(mel.drops, k, rung, 1)]);
   }
-  printTable('Melodic chains: per signed interval, per rung (1 = the plain question; 2 / 3 = the last note of a two / three-note line)', ['interval', 'rung', ...head], melRows);
+  printTable('Melodic chains: per signed interval, per rung (1 = the plain question; 2 / 3 = the last note of a two / three-note line)', ['interval', 'rung', ...head, 'dropped'], melRows);
   const dy = kvLoad('dyadSpanRungs') || {};
   const NAMES = ['', 'm2', 'M2', 'm3', 'M3', 'P4', 'tritone', 'P5', 'm6', 'M6', 'm7', 'M7', 'octave'];
   const dyRows = [];
   for (let w = 1; w <= 12; w += 1) {
     let working = 1;
     while (working <= 3 && recordSecure(dy[working]?.[w])) working += 1;
+    const dd = dy.drops?.[w];
+    if (dd && dd.back === undefined) working = Math.min(working, Number(dd.at));
     for (const rung of ['1', '2', '3']) {
       const rec = dy[rung]?.[w];
-      if (rec) dyRows.push([NAMES[w], rung, ...cells(rec), rung === '1' ? (working > 3 ? 'all secure' : `rung ${working}`) : '']);
+      if (rec) dyRows.push([NAMES[w], rung, ...cells(rec), rung === '1' ? (working > 3 ? 'all secure' : `rung ${working}`) : '', dropCell(dy.drops, String(w), rung)]);
     }
   }
-  printTable('Two-note chords: per span, per rung (1 = on the note you are on, 2 = away from it, 3 = each hand from its own note)', ['span', 'rung', ...head, 'working'], dyRows);
+  printTable('Two-note chords: per span, per rung (1 = on the note you are on, 2 = away from it, 3 = each hand from its own note)', ['span', 'rung', ...head, 'working', 'dropped'], dyRows);
   // AFTER A TWO-NOTE CHORD (2026-12-07, kv `afterDyad`, one rung "after"):
   // the first single note after a dyad or chord question -- a plain
   // interval's, or a line's first. "alone" = secure as the plain question
   // (the engine's record): only those are drawn there by choice.
-  const ad = kvLoad('afterDyad')?.after || {};
+  const adAll = kvLoad('afterDyad') || {};
+  const ad = adAll.after || {};
   const adRows = Object.keys(ad).sort((a, b) => Number(a) - Number(b))
-    .map((k) => [k, recordSecure(eng[k]) ? 'yes' : '', ...cells(ad[k])]);
-  printTable('After a two-note chord: the next single note or a line\'s first, per signed interval', ['interval', 'alone', ...head], adRows);
+    .map((k) => [k, recordSecure(eng[k]) ? 'yes' : '', ...cells(ad[k]), dropCell(adAll.drops, k, 'after', 'alone')]);
+  printTable('After a two-note chord: the next single note or a line\'s first, per signed interval', ['interval', 'alone', ...head, 'dropped'], adRows);
 }
 
 console.log('piano-by-ear progress report');

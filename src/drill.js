@@ -399,6 +399,26 @@ const chainRungAt = (pos) => (pos <= 2 ? 2 : 3);
 const AFTER_DYAD_KINDS = new Set(['dyad', 'dyad discrimination', 'chord']);
 const isSonority = (q) => Boolean(q) && (AFTER_DYAD_KINDS.has(q.kind) || (q.kind === 'placing' && Boolean(q.dyad)));
 const AFTER_DYAD_RUNG = 'after'; // kv `afterDyad` = { "after": { "+5": rec } }: one rung
+// DROP A RUNG (2026-12-12, Caleb: "If I miss a note repeatedly, yes it
+// should drop back a rung"; src/contextrungs.js DROP has the trigger, the
+// re-climb and the re-arm). What "the rung below" is, book by book:
+//   LINES (melodicRungs)  rung 3 -> rung 2: a two-note line ending on it.
+//     Rung 2 -> ALONE: out of lines entirely (neither the scored note nor an
+//     earlier one, `lineIntervals`) until it re-climbs on plain questions.
+//   DYADS (dyadSpanRungs) 3 -> 2, 2 -> 1 (spanWorkingRung honours the drop;
+//     a span dropped from 3 is no two-hand span).
+//   AFTER A TWO-NOTE CHORD (afterDyad) -> ALONE: afterDyadTarget and a
+//     line's first note after one leave it out.
+//   ALONE = the plain question, which re-climbs on DROP.reclimb right and
+//   quick plain answers in a row that are NOT right after a two-note chord
+//   (`noteAlone`). Such an interval is still secure on its own, so the hard
+//   pool would never ask it: the plain slot treats it as unsecured
+//   (engine.js nextTargetIndex `asUnsecured`).
+// Each book's drops live in its own kv value (`drops`). Nothing here moves a
+// tier ladder, the harmonic engine or the chord ladder.
+const ALONE = 'alone'; // afterDyad's rung below "after"
+const LINE_RUNG_SHORT = { 2: 'in a line', 3: 'as a third note' };
+const pct = (x) => `${Math.round(100 * x)}%`;
 // THE KEY IS WALKED ON THE RUNGS ONCE THERE ARE RUNGS (2026-12-04, Caleb:
 // "once tiers get unlocked, the warm ups should start right in on the tiered
 // structure and also give the harmonic ones too"). The one-note walk (the
@@ -1138,6 +1158,12 @@ export class Drill {
       const sec = Object.keys(this.afterDyad.state[AFTER_DYAD_RUNG] || {}).filter((kk) => this.afterDyad.secure(AFTER_DYAD_RUNG, kk));
       this.log(`  after a two-note chord seeded from ${rows.length} first notes: secure ${sec.length ? sec.sort((x, y) => Number(x) - Number(y)).join(' ') : 'none'}`);
     });
+    // DROP A RUNG from the records as they stand (2026-12-12, DROP): every
+    // context whose working-rung record already meets the trigger.
+    this.db.runOnce('rung-drops-seed-2026-12-12', () => {
+      const out = this.seedDrops();
+      this.log(`  rung drops seeded: ${out.length ? out.join('; ') : 'nothing meets the trigger'}`);
+    });
     this.polyState = this.polyLevel();
     this.polyStore.save(this.polyState);
     this.polyMove = null; // a pending level-change line, flushed after the verdict
@@ -1426,12 +1452,12 @@ export class Drill {
    */
   chainQuestion() {
     const k = this.block?.key ?? null;
-    const secure = this.secureAlone();
+    const secure = this.lineIntervals();
     if (secure.length === 0) return null;
     const keyOf = (d) => (d > 0 ? `+${d}` : `${d}`);
     const cands = [];
     for (const d of secure) {
-      const r = this.melodicRungs.secure(2, keyOf(d)) ? 3 : 2;
+      const r = this.lineWorkingRung(keyOf(d)); // a drop from 3 asks it at 2 (DROP)
       cands.push({ d, r, w: r === 3 && this.melodicRungs.secure(3, keyOf(d)) ? RUNG_UPKEEP : 1 });
     }
     while (cands.length > 0) {
@@ -1461,6 +1487,80 @@ export class Drill {
     const secure = [...this.secureDepartures()];
     for (const c of e.openCompounds()) if (e.isSecure(c)) secure.push(c);
     return secure;
+  }
+
+  /** What a line is built from: secureAlone less every interval dropped from lines to the plain question (DROP). */
+  lineIntervals() {
+    return this.secureAlone().filter((d) => !this.melodicRungs.isDroppedTo(signed(d), 1));
+  }
+
+  /** A melodic interval's working rung in a line (CHAIN): 2 until secure at 2, then 3; a drop caps it (1 = alone, out of lines). */
+  lineWorkingRung(key) {
+    const r = this.melodicRungs.secure(2, key) ? 3 : 2;
+    const at = this.melodicRungs.droppedTo(key);
+    return at === null ? r : Math.min(r, Number(at));
+  }
+
+  /** Dropped back to the plain question from a line or from after a two-note chord (DROP): the plain slot asks it as unsecured. */
+  aloneDropped(d) {
+    const k = signed(d);
+    return this.melodicRungs.isDroppedTo(k, 1) || this.afterDyad.isDroppedTo(k, ALONE);
+  }
+
+  /** After a line note scored at `rung`: drop the interval a rung if its working-rung record meets the trigger (DROP). */
+  checkLineDrop(key, rung) {
+    const w = this.lineWorkingRung(key);
+    if (w < 2 || String(w) !== String(rung) || !this.secureAlone().includes(Number(key))) return;
+    if (!this.melodicRungs.shouldDrop(key, w)) return;
+    const rec = this.melodicRungs.drop(key, w, w - 1);
+    this.log(`  dropped: ${key} back to ${w === 3 ? 'a two-note line' : 'alone'} (${LINE_RUNG_SHORT[w]} ${pct(rec.acc)})`);
+  }
+
+  /** A plain question's answer, not right after a two-note chord: the re-climb of an interval dropped back to it (DROP). */
+  noteAlone(iv, right, quick) {
+    const k = signed(iv);
+    if (this.melodicRungs.climb(k, 1, right, quick) !== null) this.log(`  back up: ${k} in a line again`);
+    if (this.afterDyad.climb(k, ALONE, right, quick) !== null) this.log(`  back up: ${k} after a two-note chord again`);
+  }
+
+  /**
+   * THE DROP SEED (2026-12-12, runOnce 'rung-drops-seed-2026-12-12'): every
+   * context whose current working-rung record meets the trigger is dropped
+   * a rung, as a live answer would have done. Lines and after a two-note
+   * chord only for intervals secure on their own (the rest are not in those
+   * contexts at all). Returns one line per book for the log.
+   */
+  seedDrops() {
+    const out = [];
+    const alone = new Set(this.secureAlone().map(signed));
+    const byNum = (a, b) => Number(a) - Number(b);
+    const m = this.melodicRungs;
+    const lines = [];
+    const keys = new Set([...Object.keys(m.state[2] || {}), ...Object.keys(m.state[3] || {})]);
+    for (const k of [...keys].sort(byNum)) {
+      if (!alone.has(k)) continue;
+      const w = this.lineWorkingRung(k);
+      if (w < 2 || !m.shouldDrop(k, w)) continue;
+      const rec = m.drop(k, w, w - 1);
+      lines.push(`${k} ${w === 3 ? 'to a two-note line' : 'to alone'} (${LINE_RUNG_SHORT[w]} ${pct(rec.acc)}, n ${rec.n})`);
+    }
+    if (lines.length) out.push(`lines: ${lines.join(', ')}`);
+    const dyads = [];
+    for (let span = 1; span <= 12; span += 1) {
+      const w = this.spanWorkingRung(span);
+      if (w < 2 || w > 3 || !this.spanRungs.shouldDrop(String(span), w)) continue;
+      const rec = this.spanRungs.drop(String(span), w, w - 1);
+      dyads.push(`${intervalName(span)} to rung ${w - 1} (rung ${w} ${pct(rec.acc)}, n ${rec.n})`);
+    }
+    if (dyads.length) out.push(`two-note chords: ${dyads.join(', ')}`);
+    const after = [];
+    for (const k of Object.keys(this.afterDyad.state[AFTER_DYAD_RUNG] || {}).sort(byNum)) {
+      if (!alone.has(k) || !this.afterDyad.shouldDrop(k, AFTER_DYAD_RUNG)) continue;
+      const rec = this.afterDyad.drop(k, AFTER_DYAD_RUNG, ALONE);
+      after.push(`${k} (${pct(rec.acc)}, n ${rec.n})`);
+    }
+    if (after.length) out.push(`after a two-note chord, to alone: ${after.join(', ')}`);
+    return out;
   }
 
   /** The notes of a chain of `r` notes from the anchor whose last interval is `d`, the earlier ones drawn from `secure`; null if none fits. */
@@ -1509,6 +1609,7 @@ export class Drill {
         const m = from + iv;
         if (!fits(m)) continue;
         if (notes.length === 0 && gate && !gate(this.idx(m))) continue;
+        if (notes.length === 0 && this.afterSonority && this.afterDyad.dropped(signed(iv))) continue; // dropped from after a two-note chord (DROP)
         walk([...notes, m], [...ivs, iv]);
       }
     };
@@ -1552,9 +1653,11 @@ export class Drill {
       // Right after a two-note chord the first note counts there too: one
       // answer, two contexts, two records (AFTER_DYAD_KINDS).
       if (i === 0 && q.afterDyad) this.noteAfterDyad(iv, right, quick);
-      const { became, lost } = this.melodicRungs.score(rung, keyOf(iv), right, quick);
+      const { became, lost, climbed } = this.melodicRungs.score(rung, keyOf(iv), right, quick);
       if (became) this.log(`  lines: ${signed(iv)} secure ${CHAIN_RUNG_NAMES[rung]} (rung ${rung})${rung < 3 ? ' -- now asked as the third note' : ''}`);
       if (lost) this.log(`  lines: ${signed(iv)} no longer secure ${CHAIN_RUNG_NAMES[rung]} (rung ${rung})${rung === 2 ? ' -- back to two-note lines' : ''}`);
+      if (climbed !== null) this.log(`  back up: ${signed(iv)} ${LINE_RUNG_SHORT[climbed]} again`);
+      this.checkLineDrop(keyOf(iv), rung); // DROP
       if (!right) {
         if (i + 1 < nodes.length) this.log(`  (chain: ${signed(iv)} missed -- the notes after it not scored at a rung)`);
         return;
@@ -1902,7 +2005,8 @@ export class Drill {
   spanWorkingRung(span) {
     let r = 1;
     while (r <= 3 && this.spanRungs.secure(r, String(span))) r += 1;
-    return r;
+    const at = this.spanRungs.droppedTo(String(span)); // DROP caps it
+    return at === null ? r : Math.min(r, Number(at));
   }
 
   /**
@@ -1920,17 +2024,29 @@ export class Drill {
     return this.spanWorkingRung(span) === 1 ? 1 : 2;
   }
 
-  /** May rung 3 be asked at all: some span secure at rung 2 (each two-hand pick then checks what fits). */
+  /** A span the two-hand dyad may use: secure at rung 2 and not dropped (DROP). */
+  twohandSpan(w) {
+    return this.spanRungs.secure(2, String(w)) && !this.spanRungs.dropped(String(w));
+  }
+
+  /** May rung 3 be asked at all: some span secure at rung 2, not dropped (each two-hand pick then checks what fits). */
   twohandOpen() {
-    for (let w = 1; w <= 12; w += 1) if (this.spanRungs.secure(2, String(w))) return true;
+    for (let w = 1; w <= 12; w += 1) if (this.twohandSpan(w)) return true;
     return false;
   }
 
-  /** One plain dyad question into its span's record at its rung, and the line when that made it secure or took it away. */
+  /** One plain dyad question into its span's record at its rung, and the line when that made it secure or took it away; then DROP. */
   noteSpanRung(rung, span, right, quick) {
-    const { became, lost } = this.spanRungs.score(rung, String(span), right, quick);
+    const k = String(span);
+    const { became, lost, climbed } = this.spanRungs.score(rung, k, right, quick);
     if (became) this.log(`  dyads: ${intervalName(span)} secure ${DYAD_RUNG_NAMES[rung]} (rung ${rung})${rung < 3 ? ` -- next: ${DYAD_RUNG_NAMES[rung + 1]}` : ''}`);
     if (lost) this.log(`  dyads: ${intervalName(span)} no longer secure ${DYAD_RUNG_NAMES[rung]} (rung ${rung})`);
+    if (climbed !== null) this.log(`  back up: ${intervalName(span)} two-note chords ${DYAD_RUNG_NAMES[climbed]} again`);
+    const w = this.spanWorkingRung(span);
+    if (w >= 2 && w <= 3 && w === rung && this.spanRungs.shouldDrop(k, w)) {
+      const rec = this.spanRungs.drop(k, w, w - 1);
+      this.log(`  dropped: ${intervalName(span)} two-note chords back to ${DYAD_RUNG_NAMES[w - 1]} (${DYAD_RUNG_NAMES[w]} ${pct(rec.acc)})`);
+    }
   }
 
   /** The wide-span record (WIDE): per size, accuracy and reflex; the recent reflex run; how many sizes are open (WIDE_LADDER). */
@@ -2319,7 +2435,7 @@ export class Drill {
     if (li + 1 > spanHi) return null;
     const spans = [];
     for (let w = 1; w <= spanHi - li; w += 1) {
-      if (this.spanRungs.secure(2, String(w))) spans.push({ span: w, w: this.spanRungs.secure(3, String(w)) ? RUNG_UPKEEP : 1 });
+      if (this.twohandSpan(w)) spans.push({ span: w, w: this.spanRungs.secure(3, String(w)) ? RUNG_UPKEEP : 1 });
     }
     // The drawn span may have no shape from these hands: try the others before giving up.
     while (spans.length > 0) {
@@ -3122,6 +3238,10 @@ export class Drill {
       // simple and compound -- that are not secure (engine.js `hard`). The
       // octave-wider coin flip is gone; compounds come from their own ladder.
       hard: !round,
+      // DROP: dropped back to the plain question -- never right after a
+      // two-note chord (only an answer alone re-climbs, and a drop from
+      // there must not come back through this fallback).
+      asUnsecured: this.afterSonority ? null : (i) => this.aloneDropped(i),
       pool: this.stage.pool ? this.stage.pool.flatMap((x) => [x, -x]) : null,
       bounds: { lo: this.idx(w.lo), hi: this.idx(w.hi) },
       lean: this.keyLean(a),
@@ -3213,6 +3333,7 @@ export class Drill {
       if (!e.feasible(a, d) || t < lo || t > hi) continue;
       if (gate && !gate(t)) continue;
       if (this.bounces >= 1 && t + this.lo === this.prevAnchor) continue;
+      if (this.afterDyad.dropped(signed(d))) continue; // dropped back to alone (DROP)
       const need = this.afterDyad.secure(AFTER_DYAD_RUNG, signed(d)) ? RUNG_UPKEEP : 1;
       cands.push({ d, w: need * (lean ? lean(t) : 1) * e.centerPull(a, t) });
     }
@@ -3221,9 +3342,15 @@ export class Drill {
 
   /** One first note answered right after a two-note chord, into kv `afterDyad` (AFTER_DYAD_KINDS). */
   noteAfterDyad(iv, right, quick) {
-    const { became, lost } = this.afterDyad.score(AFTER_DYAD_RUNG, signed(iv), right, quick);
-    if (became) this.log(`  after a dyad: ${signed(iv)} secure after a two-note chord`);
-    if (lost) this.log(`  after a dyad: ${signed(iv)} no longer secure after a two-note chord`);
+    const k = signed(iv);
+    const { became, lost } = this.afterDyad.score(AFTER_DYAD_RUNG, k, right, quick);
+    if (became) this.log(`  after a dyad: ${k} secure after a two-note chord`);
+    if (lost) this.log(`  after a dyad: ${k} no longer secure after a two-note chord`);
+    // DROP: only an interval secure on its own works at this rung.
+    if (this.secureAlone().includes(iv) && this.afterDyad.shouldDrop(k, AFTER_DYAD_RUNG)) {
+      const rec = this.afterDyad.drop(k, AFTER_DYAD_RUNG, ALONE);
+      this.log(`  dropped: ${k} back to alone (after a two-note chord ${pct(rec.acc)})`);
+    }
   }
 
   /**
@@ -4002,6 +4129,8 @@ export class Drill {
         // The single note after a two-note chord (AFTER_DYAD_KINDS), as asked
         // (a compound as itself): right on first attempt, quick as above.
         if (q.afterDyad && q.kind === 'interval') this.noteAfterDyad(raw, correct, quick);
+        // Not after one: the plain question an interval re-climbs on (DROP).
+        else if (q.kind === 'interval') this.noteAlone(raw, correct, quick);
       }
       if (exp.harmonicFrom !== null) {
         // By SIZE: a placing dyad's note sits below its reference, and a

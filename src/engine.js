@@ -420,10 +420,10 @@ export class AdaptiveEngine {
     return s.n >= 3 && s.acc >= MASTERED_ACC && !this.isSecure(interval);
   }
 
-  weight(interval, anchorIndex, now, prevIndex = this.prevAnchorIndex, { hard = false } = {}) {
+  weight(interval, anchorIndex, now, prevIndex = this.prevAnchorIndex, { hard = false, peak = false } = {}) {
     const s = this.peekStats(interval);
     const acc = this.predictedAcc(interval, anchorIndex, prevIndex);
-    let w = hard && this.accurateUnsecured(interval) ? ZPD_PEAK : this.baseWeight(interval, acc, now);
+    let w = hard && (peak || this.accurateUnsecured(interval)) ? ZPD_PEAK : this.baseWeight(interval, acc, now);
     const warmLeft = WARMUP_QUESTIONS - this.questionInSession;
     if (warmLeft > 0 && s.n >= 3) w *= 1 + (warmLeft / WARMUP_QUESTIONS) * 1.5 * acc;
     return w * this.centerPull(anchorIndex, anchorIndex + interval);
@@ -508,6 +508,7 @@ export class AdaptiveEngine {
    * Choose the next target index from `anchorIndex`.
    * @param {object} [opts]
    * @param {boolean} [opts.hard]       the melodic plain slot: only open intervals (simple and compound) that are not secure
+   * @param {(interval:number) => boolean} [opts.asUnsecured]  a hard pick treats these as not secure (drill.js DROP: dropped back to the plain question)
    * @param {boolean} [opts.allowWide]  may ask a secure interval an octave wider (the dyad slot)
    * @param {number[]} [opts.pool]      signed intervals to choose from instead of the ladder (a stage's pool)
    * @param {{lo:number, hi:number}} [opts.bounds]  index window the target must stay inside
@@ -518,7 +519,7 @@ export class AdaptiveEngine {
    * @param {number} [opts.wideRate]   how often a secure one is asked wide (0 = never)
    * @param {number[]|null} [opts.wideSizes]  the compound sizes the wide ask may produce (null = the drawn span + 12)
    */
-  nextTargetIndex(anchorIndex, prevIndex = this.prevAnchorIndex, { hard = false, allowWide = false, pool: poolOverride = null, bounds = null, extraTiers = 0, lean = null, only = null, scope = 'interval', wideMax = WIDE_MAX_SIMPLE, wideRate = 0, wideSizes = null } = {}) {
+  nextTargetIndex(anchorIndex, prevIndex = this.prevAnchorIndex, { hard = false, asUnsecured = null, allowWide = false, pool: poolOverride = null, bounds = null, extraTiers = 0, lean = null, only = null, scope = 'interval', wideMax = WIDE_MAX_SIMPLE, wideRate = 0, wideSizes = null } = {}) {
     this.lastWide = false;
     this.lastFallback = null;
     const inBounds = (t) => !bounds || (t >= bounds.lo && t <= bounds.hi);
@@ -547,7 +548,11 @@ export class AdaptiveEngine {
       // falls back to the whole open pool, the key gate before the hardness.
       const simple = this.poolFor(anchorIndex, extraTiers);
       const open = [...simple, ...this.openCompounds().filter((i) => this.feasible(anchorIndex, i))];
-      const unsecured = open.filter((i) => !this.isSecure(i));
+      // DROPPED BACK TO THE PLAIN QUESTION (2026-12-12, drill.js DROP): an
+      // interval secure here but dropped from a line or from after a
+      // two-note chord is asked as if it were not (pool and ZPD weight):
+      // otherwise the one question it re-climbs on would never come.
+      const unsecured = open.filter((i) => !this.isSecure(i) || (asUnsecured && asUnsecured(i)));
       const tiers = [
         [unsecured, (i) => allowed(anchorIndex + i)],
         [open, (i) => allowed(anchorIndex + i)],
@@ -572,7 +577,7 @@ export class AdaptiveEngine {
     if (pool.length === 0) return anchorIndex;
     // A hard pick weights accurate-but-slow intervals at the ZPD peak
     // (accurateUnsecured); every other pick, and every other interval, as before.
-    const weights = pool.map((i) => this.weight(i, anchorIndex, now, prevIndex, { hard: hard && !poolOverride }) * (lean ? lean(anchorIndex + i) : 1));
+    const weights = pool.map((i) => this.weight(i, anchorIndex, now, prevIndex, { hard: hard && !poolOverride, peak: Boolean(hard && !poolOverride && asUnsecured && asUnsecured(i)) }) * (lean ? lean(anchorIndex + i) : 1));
     const total = weights.reduce((a, b) => a + b, 0);
     let roll = Math.random() * total;
     let interval = pool[pool.length - 1];
