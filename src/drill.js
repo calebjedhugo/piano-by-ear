@@ -1265,6 +1265,7 @@ export class Drill {
     // the top note as it always did. Read by the two-hand rung and by a duo
     // passage's first group (each voice from its own hand).
     this.hands = null;
+    this.chordNotes = null; // every note of the dyad/chord just answered, asked or struck: the next single note is none of them (crossGate)
     this.chainDyad = false; // serve a two-hand dyad next, off the hands just set
     this.warmupSet = null; // WARMUP: { pcs, uncovered } while a tiered key walk builds a question
     this.lastChainLine = null; // the last chain's intervals, never served twice running (buildChain)
@@ -3302,10 +3303,14 @@ export class Drill {
       // either way, so a beginner got fifths in key and learned nothing about
       // the key. Below DIATONIC_TIERS the target must actually be in it.
       only: this.crossGate(engine.state.tiersUnlocked < DIATONIC_TIERS ? inKey : null),
+      // ...and when that gate has to go, a note of the chord just heard is
+      // still the last thing asked (2026-12-16, crossGate).
+      avoid: this.chordRepeat(),
     }) + this.lo;
     if (after === null && engine.lastFallback) this.log(`  (${engine.lastFallback}: asking from the whole open ladder)`);
     const crossed = this.crossGate(null);
-    if (after === null && crossed && !crossed(target - this.lo)) this.log(`  (nothing open fits beside ${this.hands.filter((m) => m !== this.anchor).map(name).join(', ')} as well: asked anyway)`);
+    const repeats = after === null && Boolean(this.chordNotes?.has(target)); // logged below, once no line is served instead
+    if (after === null && !repeats && this.hands && crossed && !crossed(target - this.lo)) this.log(`  (nothing open fits beside ${this.hands.filter((m) => m !== this.anchor).map(name).join(', ')} as well: asked anyway)`);
     // The chain picks its own scored interval (chainQuestion), so it is tried
     // BEFORE the compound check below: the gesture was built on the hard
     // pool's target and skipped whenever that was a compound, and on an
@@ -3318,6 +3323,7 @@ export class Drill {
       const q = this.chainQuestion();
       if (q) return q;
     }
+    if (repeats) this.log(`  (nothing open fits but a note of the chord just heard, ${name(target)}: asked anyway)`);
     // The note after a two-note chord: framed at the engine's scope 'after
     // dyad' (cells only -- the interval's own record and the tier ladder never
     // see a harder context), scored into kv `afterDyad` (gradeNote). It never
@@ -3348,6 +3354,7 @@ export class Drill {
           bounds: { lo: this.idx(w.lo), hi: this.idx(w.hi) },
           lean: this.keyLean(a),
           only: this.crossGate((t) => t + this.lo !== this.prevAnchor && (engine.state.tiersUnlocked >= DIATONIC_TIERS || inKey(t))),
+          avoid: this.chordRepeat(),
         }) + this.lo;
         if (away !== this.prevAnchor) { this.log('  (the same two notes again: somewhere else first, to move the hand)'); return this.intervalQuestion('interval', away); }
       } else {
@@ -3367,7 +3374,8 @@ export class Drill {
    * THE NEXT SINGLE NOTE AFTER A TWO-NOTE CHORD (2026-12-07, AFTER_DYAD_KINDS):
    * a signed interval secure on its own, weighted by its need after a
    * two-note chord (1 unsecured there, RUNG_UPKEEP secure) x the key lean x
-   * the centre pull; inside the window and the keyboard, through crossGate,
+   * the centre pull; inside the window and the keyboard, through crossGate
+   * (so never a note of the chord itself),
    * in the block key at the entry level, never a second return to the note
    * before (NO PING-PONG). null = not after one, a stage pool in force, or
    * nothing fits: the plain slot asks what it always did.
@@ -3411,7 +3419,7 @@ export class Drill {
    * minor third, a major sixth down from the top is a TRITONE below the
    * bottom, an interval his profile had never been asked. So right after a
    * dyad he struck with both hands (`this.hands`), the single note must make
-   * a SECURE interval (or a unison) with the other note too. The data, same
+   * a SECURE interval with the other note too. The data, same
    * asked interval, other note secure vs not (Fs3-Gs3-As3, 11-12..15): -9
    * 86% vs 37%, +7 83/59, -7 82/60, -12 73/46, -14 77/53 (+9 48/46, no
    * difference); 73% of post-dyad questions failed this test, and 61 of 274
@@ -3422,12 +3430,31 @@ export class Drill {
    * the interval chain's first note -- a hard filter there, see buildChain --
    * and the note after a two-note chord, afterDyadTarget); queued remediation and key walks keep
    * their own targets.
+   *
+   * NEVER A NOTE OF THE CHORD ITSELF (2026-12-16). A unison with the other
+   * note used to pass ("or a unison"), and 69 of the 587 notes asked right
+   * after a dyad since 12-12 were just the dyad's other note again: 96% right
+   * against 86% for a real move, so they flattered the afterDyad records and
+   * asked nothing. Now the gate refuses every note of the dyad or chord just
+   * answered -- the ones asked and the ones he struck (`chordNotes`), so it
+   * holds after a chord and after a dyad only half struck, where there is no
+   * `hands` and no secure-interval test. A preference, like the rest: when
+   * the plain slot must drop the gate, the chord's notes stay out until
+   * nothing else in the window is left (engine.js `avoid`), and then one is
+   * asked and logged.
    */
   crossGate(only) {
     const others = this.hands ? this.hands.filter((m) => m !== this.anchor) : [];
-    if (others.length === 0) return only;
-    const cross = (t) => others.every((o) => { const d = t + this.lo - o; return d === 0 || this.engine.isSecure(d); });
+    const repeat = this.chordRepeat();
+    if (others.length === 0 && !repeat) return only;
+    const cross = (t) => !repeat?.(t) && others.every((o) => { const d = t + this.lo - o; return d !== 0 && this.engine.isSecure(d); });
     return only ? (t) => only(t) && cross(t) : cross;
+  }
+
+  /** Is this target (an index) a note of the dyad or chord just answered? null when the last question was neither (crossGate). */
+  chordRepeat() {
+    const notes = this.chordNotes;
+    return notes ? (t) => notes.has(t + this.lo) : null;
   }
 
   /** The sign lands in the key: the mirror target (same width, other way)
@@ -4425,6 +4452,9 @@ export class Drill {
     if (n > 0) {
       const struck = this.groups[n - 1].notes.filter((e) => !e.silent && e.played !== null).map((e) => e.played);
       this.hands = this.q.dyad && !this.q.chord && struck.length === 2 ? [Math.min(...struck), Math.max(...struck)] : null;
+      // Every note of a dyad or chord, however many of them he struck: those
+      // asked and those he played (crossGate, 2026-12-16).
+      this.chordNotes = this.q.dyad ? new Set([...this.q.notes.filter((e) => !e.silent).map((e) => e.midi), ...struck]) : null;
       // A place-hand asks for one note, but leaves two hands down.
       if (this.q.handsAfter) this.hands = this.q.handsAfter;
     }

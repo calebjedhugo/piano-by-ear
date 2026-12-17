@@ -513,13 +513,14 @@ export class AdaptiveEngine {
    * @param {number[]} [opts.pool]      signed intervals to choose from instead of the ladder (a stage's pool)
    * @param {{lo:number, hi:number}} [opts.bounds]  index window the target must stay inside
    * @param {number} [opts.extraTiers] tiers beyond the unlocked ones (a round's escalation)
+   * @param {(targetIndex:number) => boolean} [opts.avoid]  targets not wanted while ANYTHING else in bounds is left (drill.js crossGate: the notes of the chord just heard); outlives `only` and the hardness
    * @param {(targetIndex:number) => number} [opts.lean]  weight multiplier per candidate target (diatonic lean)
    * @param {string} [opts.scope]      evidence scope for the ask ('interval' | 'round')
    * @param {number} [opts.wideMax]    widest simple interval that may be asked wide
    * @param {number} [opts.wideRate]   how often a secure one is asked wide (0 = never)
    * @param {number[]|null} [opts.wideSizes]  the compound sizes the wide ask may produce (null = the drawn span + 12)
    */
-  nextTargetIndex(anchorIndex, prevIndex = this.prevAnchorIndex, { hard = false, asUnsecured = null, allowWide = false, pool: poolOverride = null, bounds = null, extraTiers = 0, lean = null, only = null, scope = 'interval', wideMax = WIDE_MAX_SIMPLE, wideRate = 0, wideSizes = null } = {}) {
+  nextTargetIndex(anchorIndex, prevIndex = this.prevAnchorIndex, { hard = false, asUnsecured = null, allowWide = false, pool: poolOverride = null, bounds = null, extraTiers = 0, lean = null, only = null, avoid = null, scope = 'interval', wideMax = WIDE_MAX_SIMPLE, wideRate = 0, wideSizes = null } = {}) {
     this.lastWide = false;
     this.lastFallback = null;
     const inBounds = (t) => !bounds || (t >= bounds.lo && t <= bounds.hi);
@@ -527,10 +528,14 @@ export class AdaptiveEngine {
     // uses it), applied after bounds and dropped if it would leave nothing --
     // a filter must never be able to end the drill.
     const allowed = (t) => inBounds(t) && (!only || only(t));
+    // `avoid` is the last filter to go (2026-12-16): every choice inside the
+    // bounds is tried without those targets before any is tried with them.
+    const wanted = (t) => !avoid || !avoid(t);
     const now = Date.now();
     let pool;
     if (poolOverride) {
-      pool = poolOverride.filter((i) => this.feasible(anchorIndex, i) && allowed(anchorIndex + i));
+      pool = poolOverride.filter((i) => this.feasible(anchorIndex, i) && allowed(anchorIndex + i) && wanted(anchorIndex + i));
+      if (pool.length === 0) pool = poolOverride.filter((i) => this.feasible(anchorIndex, i) && inBounds(anchorIndex + i) && wanted(anchorIndex + i));
       if (pool.length === 0) pool = poolOverride.filter((i) => this.feasible(anchorIndex, i) && inBounds(anchorIndex + i));
       if (pool.length === 0) pool = poolOverride.filter((i) => this.feasible(anchorIndex, i));
       if (pool.length === 0) pool = this.poolFor(anchorIndex);
@@ -553,11 +558,15 @@ export class AdaptiveEngine {
       // two-note chord is asked as if it were not (pool and ZPD weight):
       // otherwise the one question it re-climbs on would never come.
       const unsecured = open.filter((i) => !this.isSecure(i) || (asUnsecured && asUnsecured(i)));
-      const tiers = [
+      const inside = [
         [unsecured, (i) => allowed(anchorIndex + i)],
         [open, (i) => allowed(anchorIndex + i)],
         [unsecured, (i) => inBounds(anchorIndex + i)],
         [open, (i) => inBounds(anchorIndex + i)],
+      ];
+      const tiers = [
+        ...(avoid ? inside.map(([from, ok]) => [from, (i) => ok(i) && wanted(anchorIndex + i)]) : []),
+        ...inside,
         [simple, () => true], // past every bound: never a compound
       ];
       pool = [];
@@ -570,7 +579,8 @@ export class AdaptiveEngine {
       }
     } else {
       const open = this.poolFor(anchorIndex, extraTiers);
-      pool = open.filter((i) => allowed(anchorIndex + i));
+      pool = open.filter((i) => allowed(anchorIndex + i) && wanted(anchorIndex + i));
+      if (pool.length === 0) pool = open.filter((i) => inBounds(anchorIndex + i) && wanted(anchorIndex + i));
       if (pool.length === 0) pool = open.filter((i) => inBounds(anchorIndex + i));
       if (pool.length === 0) pool = open;
     }
