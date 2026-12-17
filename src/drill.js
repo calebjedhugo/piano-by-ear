@@ -347,7 +347,24 @@ const TEMPO_KINDS = new Set(['interval', 'discrimination', 'remediation', 'rewor
 //   leap             |interval| at or above this is a leap...
 //   sameWayAfterLeap ...and the next note going the same way is wanted this
 //                    much less (a leap turns back: the line's own grammar)
-const CHAIN = { rate: 0.34, leap: 5, sameWayAfterLeap: 0.3 };
+//   wait             a size is not a line's target again for this many lines
+// OCTAVES AND REPEATED SIZES (2026-12-16). Octaves were about 10% of line
+// notes before 12-12, 17% since, 22% on 12-16: once a drop takes an interval
+// out of lines, the few left that still need the context share all of the
+// weight. Of 13 usable signed intervals 9 were secure at every rung
+// (RUNG_UPKEEP), and the octave was the scored interval in 28 of 85 lines and
+// an earlier, unscored note in 17 more. Two rules:
+//   AN EARLIER NOTE NEVER MOVES BY AN OCTAVE (+-12): the octave is in a line
+//   only as its drawn target, the last interval.
+//   A SIZE WAITS `wait` LINES (+12 and -12 are one size): drawn as a line's
+//   target, it is not drawn again until that many other lines have been
+//   ASKED, the warm-up's included (`lineTargets`, recorded in beginQuestion;
+//   carried through a sitting, whose sessions are often only a few lines
+//   long). Fewer sizes to choose from -> a shorter wait (distinct sizes - 1);
+//   nothing buildable outside the wait -> the size that has waited longest is
+//   let back in first, then the next, before the slot is given up (the label
+//   says "early"). So a profile with one secure size gets its lines as before.
+const CHAIN = { rate: 0.34, leap: 5, sameWayAfterLeap: 0.3, wait: 4 };
 const CHAIN_RUNG_NAMES = { 2: 'in a line', 3: 'as the third note of a line' };
 /** The rung a line's note counts at, by its 1-based position (CHAIN): the first two "in a line", the third at 3. */
 const chainRungAt = (pos) => (pos <= 2 ? 2 : 3);
@@ -1241,6 +1258,7 @@ export class Drill {
     this.chainDyad = false; // serve a two-hand dyad next, off the hands just set
     this.warmupSet = null; // WARMUP: { pcs, uncovered } while a tiered key walk builds a question
     this.lastChainLine = null; // the last chain's intervals, never served twice running (buildChain)
+    this.lineTargets = resumed?.lineTargets ?? []; // the sizes of the last CHAIN.wait lines' targets, newest first (chainQuestion)
     this.bounces = 0; // plain questions in a row that returned to the note before (NO PING-PONG)
     this.afterSonority = false; // the question just served was a dyad/chord (AFTER_DYAD_KINDS): set in beginQuestion
     this.prevSonority = null; // { question, spanExpected, spanPlayed } -- so a resolution reads as one
@@ -1291,6 +1309,7 @@ export class Drill {
       asked: [...this.askedThisSession],
       elements: this.elements,
       intervalBpm: this.intervalBpm,
+      lineTargets: this.lineTargets,
     });
     if (!silent) this.audio.sessionOver();
     // a key still "down" now is one whose release never came: say which, and
@@ -1437,7 +1456,9 @@ export class Drill {
    * at RUNG_UPKEEP. Never a rung below the working one (2026-12-04).
    * Then the earlier notes are built from rung-1-secure intervals around it.
    * A drawn (d, r) that cannot be built from here is dropped and the next
-   * drawn, so one awkward anchor does not cost the slot; nothing at all ->
+   * drawn, so one awkward anchor does not cost the slot. A size that was a
+   * recent line's target waits (CHAIN.wait, 2026-12-16); when nothing else can
+   * be built it is let back in, the longest-waiting first. Nothing at all ->
    * null, and the plain slot serves the question it would have.
    *
    * WHAT A NOTE MAY BE: every interval secure at rung 1 and OPEN (the simple
@@ -1460,8 +1481,14 @@ export class Drill {
       const r = this.lineWorkingRung(keyOf(d)); // a drop from 3 asks it at 2 (DROP)
       cands.push({ d, r, w: r === 3 && this.melodicRungs.secure(3, keyOf(d)) ? RUNG_UPKEEP : 1 });
     }
+    // The sizes still waiting (CHAIN.wait), newest first; read only -- the
+    // warm-up calls this several times for one question.
+    const waiting = this.lineTargets.slice(0, Math.min(CHAIN.wait, new Set(secure.map(Math.abs)).size - 1));
+    let held = waiting.length;
     while (cands.length > 0) {
-      const pick = this.pickWeighted(cands);
+      const free = cands.filter((c) => !waiting.slice(0, held).includes(Math.abs(c.d)));
+      if (free.length === 0) { held -= 1; continue; } // nothing outside the wait: the oldest comes back first
+      const pick = this.pickWeighted(free);
       const line = this.buildChain(pick.d, pick.r, secure, this.lastChainLine);
       if (line) {
         const a = this.anchor;
@@ -1473,7 +1500,7 @@ export class Drill {
           optionalAnchor: true,
           notes,
           meter: 4,
-          label: `chain, rung ${pick.r}: ${name(a)} -> ${line.map(() => '?').join(' ')} (${ivs.map(signed).join(', ')}; scored ${signed(pick.d)})${k ? ` in ${keyName(k)}` : ''}`,
+          label: `chain, rung ${pick.r}: ${name(a)} -> ${line.map(() => '?').join(' ')} (${ivs.map(signed).join(', ')}; scored ${signed(pick.d)}${waiting.includes(Math.abs(pick.d)) ? ', early: nothing else fits' : ''})${k ? ` in ${keyName(k)}` : ''}`,
         };
       }
       cands.splice(cands.indexOf(pick), 1);
@@ -1606,6 +1633,7 @@ export class Drill {
       }
       const from = notes.length ? notes[notes.length - 1] : a;
       for (const iv of secure) {
+        if (Math.abs(iv) === 12) continue; // an octave only as the target, never on the way to it (CHAIN, 2026-12-16)
         const m = from + iv;
         if (!fits(m)) continue;
         if (notes.length === 0 && gate && !gate(this.idx(m))) continue;
@@ -3520,7 +3548,10 @@ export class Drill {
     // before; a round's calls are kind 'round' and never count.
     q.afterDyad = this.afterSonority && (q.kind === 'interval' || q.kind === 'interval chain');
     this.afterSonority = isSonority(q);
-    if (q.chain) this.lastChainLine = q.chain.line; // served: never the same line next time (buildChain)
+    if (q.chain) {
+      this.lastChainLine = q.chain.line; // served: never the same line next time (buildChain)
+      this.lineTargets = [Math.abs(q.chain.interval), ...this.lineTargets].slice(0, CHAIN.wait); // and its size waits (CHAIN)
+    }
     if (q.kind !== 'interval') this.bounces = 0; // anything else between: the hand has had another question
     this.questions += 1;
     if (this.block && KEYED_KINDS.has(q.kind) && !q.warmup) this.block.asked += 1; // the prime, retries, rounds and echoes are not the key's
