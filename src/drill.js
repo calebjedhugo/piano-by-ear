@@ -655,6 +655,12 @@ const POLY = {
   // each pair is the one that never is. `plainQuestions` carries through a
   // sitting, or its short sessions would all open on the two dyads and the
   // share would run past half.
+  // A THIRD UNTIL EVERY MELODIC SIZE IS OPEN (2026-12-17). Half is for a
+  // player whose harmony trails a finished melodic ladder. Dyads open at six
+  // of the twelve sizes, and a ladder still climbing needs its melodic
+  // questions: until the last size is open, every `earlyEvery`th plain
+  // question is a dyad, as it was before 12-16 (`dyadTurn`).
+  earlyEvery: 3,
   dyadSlots: 2, // dyad slots in a row...
   melodicSlots: 2, // ...then this many melodic ones
   chordEvery: 3, // every third dyad slot is a chord, as far as the chord ladder is open
@@ -1060,6 +1066,20 @@ export class Drill {
   dyadsOpen() {
     return this.engine.state.tiersUnlocked >= POLY.melodicTiersForDyads
       && this.engine.masteredCount() >= POLY.masteredForDyads;
+  }
+
+  /**
+   * Is the current plain question (`plainQuestions`, 1-based) a dyad slot?
+   * 0 = melodic, else which dyad slot of the sitting it is (1, 2, 3...), for
+   * the chord cadence. POLY.earlyEvery until the last melodic size is open,
+   * then POLY.dyadSlots / melodicSlots.
+   */
+  dyadTurn() {
+    const n = this.plainQuestions;
+    if (this.engine.state.tiersUnlocked < TIER_WIDTHS.length) return n % POLY.earlyEvery === 0 ? n / POLY.earlyEvery : 0;
+    const cycle = POLY.dyadSlots + POLY.melodicSlots;
+    const at = (n - 1) % cycle; // 0-based place in the pattern
+    return at < POLY.dyadSlots ? Math.floor((n - 1) / cycle) * POLY.dyadSlots + at + 1 : 0;
   }
 
   recordPolyOutcome(kind, clean, exact, notes) {
@@ -3249,15 +3269,13 @@ export class Drill {
       return { kind: 'echo', collect: true, notes: [], meter: 4, label: 'echo: the drill is quiet -- play two or three notes and it will ask for them back' };
     }
     this.plainQuestions += 1;
-    // D D M M (POLY.dyadSlots, 2026-12-16). A dyad slot that yields nothing
-    // falls through to the melodic question.
-    const cycle = POLY.dyadSlots + POLY.melodicSlots;
-    const at = (this.plainQuestions - 1) % cycle; // 0-based place in the pattern
-    if (dyads && top && at < POLY.dyadSlots) {
+    // M M D, then D D M M once every size is open (`dyadTurn`). A dyad slot
+    // that yields nothing falls through to the melodic question.
+    const turn = dyads && top ? this.dyadTurn() : 0;
+    if (turn > 0) {
       // Chords only as far as the chord ladder has opened them (CHORD_LADDER);
       // closed, this slot is a dyad like the others.
-      const dyadSlots = Math.floor((this.plainQuestions - 1) / cycle) * POLY.dyadSlots + at + 1; // dyad slots so far, this one included
-      if (dyadSlots % POLY.chordEvery === 0 && this.openChordShapes().length > 0) {
+      if (turn % POLY.chordEvery === 0 && this.openChordShapes().length > 0) {
         const q = this.chordQuestion();
         if (q) return q;
       }

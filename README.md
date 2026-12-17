@@ -218,9 +218,9 @@ Every level keeps asking the kinds below it. A bad run (12 passages under
 Vertical hearing gets its own adaptive engine: every note above a chord's
 bass is an interval the **harmonic engine** tracks exactly as the melodic
 engine tracks steps and leaps, with its own tiers and
-remediation. Once dyads are open, half of the plain questions (two in every
-four) are dyads chosen by that engine, and a chord note you miss in a passage comes back as
-a dyad. Chords are graded by onset group: play the notes of a chord in any
+remediation. Once dyads are open, a third of the plain questions are dyads
+chosen by that engine, and half (two in every four) once every melodic size is
+open. A chord note you miss in a passage comes back as a dyad. Chords are graded by onset group: play the notes of a chord in any
 order, each judged on pitch, timing and hold. Moving on to the next chord
 abandons what was left of this one, which counts as one miss per note
 rather than a cascade.
