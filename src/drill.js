@@ -647,7 +647,17 @@ const POLY = {
   // took: "I need to hear and play them in a chord to learn them."
   // That gate (`harmonicTiersForChords: 2`, sevenths at tiers >= 5) never
   // closed: see CHORD_LADDER for why, and for what reads the chords now.
-  dyadEvery: 3, // at level >= 1, every third plain question is a dyad (or a chord)
+  // HALF THE PLAIN SLOT IS DYADS ONCE THEY ARE OPEN (2026-12-16; it was every
+  // third question): the harmonic rungs lag the melodic ones. The pattern is
+  // two dyad slots, then two melodic ones -- NOT one and one: an interval
+  // dropped back to alone re-climbs only on answers that are not right after
+  // a two-note chord (DROP, `noteAlone`), and the second melodic question of
+  // each pair is the one that never is. `plainQuestions` carries through a
+  // sitting, or its short sessions would all open on the two dyads and the
+  // share would run past half.
+  dyadSlots: 2, // dyad slots in a row...
+  melodicSlots: 2, // ...then this many melodic ones
+  chordEvery: 3, // every third dyad slot is a chord, as far as the chord ladder is open
   historyMax: 200,
 };
 // A small, repeated set of chord shapes above a fixed bass (McLachlan 2013:
@@ -668,8 +678,8 @@ const CHORD_SHAPES = [[4, 7], [3, 7], [3, 8], [4, 9], [4, 7, 10]];
 // also needs the triads to have earned it (`sevenths`): the triad window (b),
 // the last `window` triads, full and >= `open`. Order: dyads -> triads ->
 // sevenths. No open shape -> the chord slot serves a dyad (the dyadSlot
-// fallback it always had). Slot cadence (every POLY.dyadEvery * 3 plain
-// question) and build direction unchanged.
+// fallback it always had). Slot cadence (every third dyad slot,
+// POLY.chordEvery) and build direction unchanged.
 // CHORDS CAN BE TAKEN AWAY (only interval ladders ratchet: "everything else
 // can be taken away"): (c) the seventh window under `close` with >= `minClose`
 // entries since sevenths were earned -> sevenths closed (and re-earning needs
@@ -1192,7 +1202,7 @@ export class Drill {
     this.toleranceMs = toleranceMsFor(this.bpm);
     this.sessionId = this.db.newSession({ bpm: this.bpm, anchor });
     this.questions = 0;
-    this.plainQuestions = 0;
+    this.plainQuestions = resumed?.plainQuestions ?? 0; // where the sitting is in the dyad/melodic pattern (POLY.dyadSlots)
     this.echoEmpty = 0; // windows in a row the player left silent
     this.passagesDone = 0;
     this.streak = 0; // clean answers in a row: reported beside a passage's verdict, nothing reads it now
@@ -1310,6 +1320,7 @@ export class Drill {
       elements: this.elements,
       intervalBpm: this.intervalBpm,
       lineTargets: this.lineTargets,
+      plainQuestions: this.plainQuestions,
     });
     if (!silent) this.audio.sessionOver();
     // a key still "down" now is one whose release never came: say which, and
@@ -3237,15 +3248,28 @@ export class Drill {
       return { kind: 'echo', collect: true, notes: [], meter: 4, label: 'echo: the drill is quiet -- play two or three notes and it will ask for them back' };
     }
     this.plainQuestions += 1;
-    if (dyads && top && this.plainQuestions % POLY.dyadEvery === 0) {
+    // D D M M (POLY.dyadSlots, 2026-12-16). A dyad slot that yields nothing
+    // falls through to the melodic question.
+    const cycle = POLY.dyadSlots + POLY.melodicSlots;
+    const at = (this.plainQuestions - 1) % cycle; // 0-based place in the pattern
+    if (dyads && top && at < POLY.dyadSlots) {
       // Chords only as far as the chord ladder has opened them (CHORD_LADDER);
       // closed, this slot is a dyad like the others.
-      if (this.plainQuestions % (POLY.dyadEvery * 3) === 0 && this.openChordShapes().length > 0) {
+      const dyadSlots = Math.floor((this.plainQuestions - 1) / cycle) * POLY.dyadSlots + at + 1; // dyad slots so far, this one included
+      if (dyadSlots % POLY.chordEvery === 0 && this.openChordShapes().length > 0) {
         const q = this.chordQuestion();
         if (q) return q;
       }
-      const q = this.dyadSlot(a);
-      if (q) return q;
+      // NEVER THE SAME TWO NOTES TWICE RUNNING: two dyad slots in a row made
+      // that possible (a young harmonic ladder, few spans, the held note the
+      // same: 1 in 6 of the second dyads in a sim). Drawn again; nothing else
+      // from here -> the slot yields nothing.
+      const last = this.q?.dyad ? this.q.notes.map((e) => e.midi) : [];
+      for (let i = 0; i < WARMUP.dyadTries; i += 1) {
+        const q = this.dyadSlot(a);
+        if (!q) break;
+        if (!q.notes.every((e) => last.includes(e.midi))) return q;
+      }
     }
     const w = this.win;
     const key = this.block.key;
